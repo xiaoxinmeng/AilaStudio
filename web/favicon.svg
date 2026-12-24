@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="ailaTitle ailaDesc">
+  <title id="ailaTitle">Aila Studio</title>
+  <desc id="ailaDesc">An original mark: a white letter A whose crossbar is a cyan message capsule, with a small core dot under the apex.</desc>
+  <defs>
+    <linearGradient id="tile" x1="10" y1="6" x2="118" y2="124" gradientUnits="userSpaceOnUse"><stop stop-color="#155DFC"/><stop offset=".55" stop-color="#3154E1"/><stop offset="1" stop-color="#4F39F6"/></linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(23 17) rotate(47) scale(115)"><stop stop-color="#B8F3FF" stop-opacity=".38"/><stop offset="1" stop-color="#8BC8FF" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#tile)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#glow)"/>
+  <path d="M64 28 34 95M64 28 94 95" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round"/>
+  <rect x="38" y="67" width="52" height="14" rx="7" fill="#8CF3FF"/>
+  <circle cx="64" cy="74" r="3" fill="#2342D4"/>
+</svg>

@@ -1,0 +1,134 @@
+/* Aila Studio · shell: titlebar, toolbar, global navigation, collapse and update popover */
+/* Owned by ref-shell.js. Scoped to shell surfaces so module skins keep their own look. */
+
+/* Shell aliases map to ref-foundation.css; light/dark live in one place. */
+:root{
+  --shell-title:var(--title);
+  --shell-toolbar:var(--surface);
+  --shell-sidebar:var(--surface-sidebar);
+  --shell-main:var(--surface);
+  --shell-border:var(--border);
+  --shell-nav:var(--surface-inset);
+  --shell-nav-ink:var(--text-2);
+  --shell-accent:var(--accent-text);
+  --shell-blue:var(--accent);
+  --shell-chip:var(--surface-inset);
+  --shell-hover:var(--hover);
+  --shell-text:var(--text);
+  --shell-text-2:var(--text-2);
+  --shell-muted:var(--muted);
+  --shell-w:239px;
+}
+
+/* ---------- titlebar ---------- */
+#titlebar{height:32px;background:var(--shell-title);color:#fff;justify-content:center}
+#titlebar .titlebar-brand{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;letter-spacing:.1px}
+#titlebar .brand-logo{width:16px;height:16px}
+#versionLabel{font-size:12px;font-weight:400;color:rgba(255,255,255,.88);font-variant-numeric:tabular-nums}
+#versionLabel::before{content:"–";margin:0 5px 0 3px;opacity:.7}
+#titlebar .titlebar-caption{display:none!important}
+#titlebar .window-btn{width:46px;color:rgba(255,255,255,.92)}
+#titlebar .window-btn:hover{background:rgba(255,255,255,.16);color:#fff}
+#titlebar .window-btn.window-close:hover{background:#e81123}
+
+/* ---------- toolbar ---------- */
+#toolbar{height:40px;background:var(--shell-toolbar);padding:0 10px;gap:7px}
+#toolbar .toolbar-toggle{width:26px;height:26px;border-radius:6px;color:var(--shell-text-2);transition:background-color var(--motion-fast) var(--ease-out),color var(--motion-fast) var(--ease-out),transform var(--motion-base) var(--ease-out)}
+#toolbar .toolbar-toggle .icon{width:18px;height:18px;transition:transform var(--motion-slow) var(--ease-out)}
+#toolbar .toolbar-toggle:hover{background:var(--shell-hover);color:var(--shell-text)}
+#toolbar .toolbar-toggle[aria-pressed="true"]{background:var(--shell-hover);color:var(--shell-accent)}
+#toolbar #rightSidebarToggle[aria-pressed="true"]{background:var(--shell-hover);color:var(--shell-accent)}
+body:not([data-view="chat"]) #rightSidebarToggle{display:none}
+body.sidebar-hidden #toolbar .toolbar-toggle .icon{transform:scaleX(-1)}
+#topTabs{display:flex;align-items:center;gap:1px;height:30px;padding:2px;border-radius:10px;background:var(--shell-nav)}
+#topTabs .tab{height:26px;padding:0 13px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--shell-nav-ink);gap:0}
+#topTabs .tab:hover{color:var(--shell-text)}
+#topTabs .tab.active{background:var(--surface-raised);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.05)}
+/* Dark has no white raised contrast; use the same filled-blue selection as other active navigation. */
+html[data-theme="dark"] #topTabs .tab.active{background:var(--accent-fill);color:var(--text-on-accent);box-shadow:var(--shadow-control)}
+#topTabs .tab-ico{display:none!important}
+
+/* centered contextual slot: model picker (chat) or view title */
+.toolbar-center{position:absolute;left:50%;top:0;bottom:0;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;max-width:min(600px,calc(100vw - 780px));pointer-events:none;z-index:1}
+.toolbar-center>*{pointer-events:auto}
+#modelPicker{position:static;transform:none;width:390px;max-width:100%;height:28px;border:0;border-radius:7px;background:var(--shell-chip);box-shadow:none;color:var(--shell-muted);font-size:12px;padding:0 10px;gap:8px}
+#modelPicker:hover{background:var(--shell-hover);color:var(--shell-text-2);border:0}
+#modelPicker .picker-dot{width:6px;height:6px}
+#modelPicker .picker-key{font-size:10.5px;color:var(--shell-muted);background:none;padding:0;letter-spacing:.2px}
+#modelPicker .picker-chev{color:var(--shell-muted)}
+.tb-view-title{display:none;font-size:13px;font-weight:600;color:var(--shell-text);letter-spacing:.1px;white-space:nowrap}
+body[data-view="library"] #modelPicker,body[data-view="server"] #modelPicker,body[data-view="discover"] #modelPicker{display:none}
+body[data-view="library"] .tb-view-title,body[data-view="server"] .tb-view-title,body[data-view="discover"] .tb-view-title{display:block}
+
+.toolbar-right{display:flex;align-items:center;gap:5px;margin-left:auto;flex-shrink:0}
+.toolbar-right .icon-btn{width:30px;height:30px;border-radius:7px;color:var(--shell-text-2)}
+.toolbar-right .icon-btn .icon{width:18px;height:18px}
+.toolbar-right .icon-btn:hover{background:var(--shell-hover);color:var(--shell-text)}
+#discoverBtn.is-active{background:var(--shell-hover);color:var(--shell-accent)}
+
+/* update pill: solid blue only when a real update exists */
+.update-pill{height:26px;padding:0 12px;border-radius:999px;background:var(--shell-blue);color:#fff;font-size:12px;font-weight:600;gap:0;box-shadow:none}
+.update-pill .pill-ico{display:none}
+.update-pill:hover{background:var(--accent-2)}
+.update-pill.is-outdated{background:var(--shell-blue);color:#fff}
+.update-pill.is-latest,.update-pill.is-neutral{background:transparent;color:var(--shell-text-2);font-weight:500}
+.update-pill.is-latest:hover,.update-pill.is-neutral:hover{background:var(--shell-hover)}
+.update-pill.is-error{background:var(--warn-soft);color:var(--warn)}
+.update-pill.is-error:hover{background:var(--warn-soft);color:var(--warn)}
+.update-pill.is-checking{opacity:.7}
+.update-pill:focus{outline:none}
+.update-pill:focus-visible{outline:2px solid var(--shell-blue);outline-offset:2px}
+.update-pop:focus{outline:none}
+
+/* ---------- workspace / sidebar ---------- */
+.workspace{grid-template-columns:var(--shell-w) minmax(0,1fr);transition:none}
+.sidebar{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:0;background:var(--surface-sidebar);border-right:1px solid var(--border);opacity:1;transform:none}
+.sidebar-pane{position:relative;width:100%;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column}
+.sidebar-pane[data-owner="chat"]{padding:0 7px 6px 8px;overflow:hidden}
+.sidebar-pane[data-owner="server"],.sidebar-pane[data-owner="library"]{overflow-y:auto;overflow-x:hidden}
+.sidebar-pane[data-owner="server"]{padding:0}
+.sidebar-pane[data-owner="library"]{padding:12px 14px 16px;gap:1px}
+.sidebar-pane.is-switching{animation:ui-sidebar-switch var(--motion-slow) var(--ease-out) both}
+.main{background:var(--shell-main);border:0;border-radius:0;margin-right:0}
+body.sidebar-hidden .workspace{grid-template-columns:0 minmax(0,1fr)}
+body.sidebar-hidden .sidebar{opacity:0;transform:translateX(-10px);pointer-events:none;border-right-color:transparent}
+body[data-view="discover"] .workspace{grid-template-columns:minmax(0,1fr)}
+body[data-view="discover"] .sidebar{display:none}
+body[data-view="discover"] .main{margin-left:0;border-radius:0}
+
+/* ---------- update popover ---------- */
+.update-pop{position:fixed;z-index:90;width:380px;max-width:calc(100vw - 16px);max-height:calc(100vh - 56px);overflow-y:auto;background:var(--surface-raised);color:var(--shell-text);border:1px solid var(--shell-border);border-radius:var(--radius-xl);box-shadow:var(--shadow-popover);padding:16px;display:flex;flex-direction:column;gap:12px;animation:ui-pop var(--motion-fast) var(--ease-out);transform-origin:top right}
+.update-pop.is-closing{animation:ui-pop-out var(--motion-fast) var(--ease-out) both;pointer-events:none}
+.up-name{font-size:14px;font-weight:650;letter-spacing:-.1px}
+.up-current{font-size:12.5px;color:var(--shell-muted);margin-top:3px}
+.up-notes{border:1px solid var(--shell-border);border-radius:8px;padding:12px 14px;max-height:190px;overflow:auto;font-size:12.5px;line-height:1.55;background:var(--shell-main)}
+.up-notes-label{color:var(--shell-muted);font-size:12px;margin-bottom:6px}
+.up-notes h4{font-size:13.5px;margin:0 0 8px}
+.up-notes h5{font-size:12.5px;margin:8px 0 4px}
+.up-notes ul{margin:6px 0 0;padding-left:18px}
+.up-notes li{margin:2px 0}
+.up-notes p{margin:4px 0}
+.up-meta{display:grid;gap:4px;font-size:11.5px;color:var(--shell-muted);line-height:1.5}
+.up-meta code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--shell-chip);padding:1px 4px;border-radius:4px;font-size:11px}
+.up-state{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--shell-text-2);line-height:1.55}
+.up-state .icon{margin-top:1px;flex-shrink:0}
+.up-state.bad{color:var(--danger-text)}
+.up-state.ok{color:var(--ok-text)}
+.up-foot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.up-foot .btn{height:30px;border-radius:7px;font-size:12px}
+.up-foot .btn.primary{background:var(--shell-blue)}
+.up-foot .btn.primary:hover{background:var(--accent-2)}
+.up-spinner{width:14px;height:14px;border:2px solid var(--shell-chip);border-top-color:var(--shell-blue);border-radius:50%;animation:ui-spin var(--motion-spin) var(--ease-linear) infinite;flex-shrink:0;margin-top:2px}
+
+/* ---------- symmetric dock controls: every view uses the global top-right slot ---------- */
+#toolbar .toolbar-right{min-width:0}
+#toolbar .toolbar-right .right-dock-toggle{display:none;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border-radius:7px;color:var(--shell-text-2);background:transparent;flex:0 0 30px}
+#toolbar .toolbar-right .right-dock-toggle .icon{display:block;width:18px;height:18px;transform:scaleX(-1)}
+#toolbar .toolbar-right .right-dock-toggle:hover{background:var(--shell-hover);color:var(--shell-text)}
+body[data-view="server"] #toolbar .toolbar-right #devAsideToggle,
+body[data-view="library"] #toolbar .toolbar-right #libInfoToggle{display:inline-flex}
+#toolbar .toolbar-right #devAsideToggle[aria-expanded="true"],
+#toolbar .toolbar-right #devAsideToggle[aria-expanded="true"]:hover,
+#toolbar .toolbar-right #libInfoToggle[aria-expanded="true"],
+#toolbar .toolbar-right #libInfoToggle[aria-expanded="true"]:hover{background:var(--shell-hover);color:var(--shell-accent)}
+#toolbar .toolbar-right .right-dock-toggle:focus-visible{outline:2px solid var(--shell-blue);outline-offset:1px}

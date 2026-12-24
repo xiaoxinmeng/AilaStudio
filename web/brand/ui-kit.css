@@ -1,0 +1,28 @@
+/* Aila Studio · UI Kit. One visual contract for native-select dropdowns and floating menu surfaces.
+   Owned by js/ui-dropdowns.js + docs/UI-KIT.md. Consumes semantic tokens; no per-page dropdown paint. */
+
+#uiKitLayer.ui-kit-layer{position:fixed;inset:0;z-index:160;pointer-events:none;color-scheme:light}
+html[data-theme="dark"] #uiKitLayer.ui-kit-layer{color-scheme:dark}
+.ui-dropdown-surface{--ui-drop-radius:12px;--ui-drop-paint:var(--surface-raised);--ui-drop-edge:var(--border);--ui-drop-elevation:var(--shadow-popover);border:1px solid var(--ui-drop-edge);border-radius:var(--ui-drop-radius);background:var(--ui-drop-paint);box-shadow:var(--ui-drop-elevation)}
+.ui-select-menu{position:fixed;pointer-events:auto;box-sizing:border-box;width:max-content;max-width:min(380px,calc(100vw - 16px));max-height:min(328px,calc(100vh - 16px));overflow-y:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--ui-drop-edge);border-radius:var(--ui-drop-radius);background:var(--ui-drop-paint);color:var(--text);box-shadow:var(--ui-drop-elevation);outline:none;font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-size:12.5px;line-height:1.35;text-align:left;animation:ui-pop var(--motion-base) var(--ease-out) both;transform-origin:var(--ui-origin-x,50%) top;scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}
+.ui-select-menu[data-ui-placement="top"]{transform-origin:var(--ui-origin-x,50%) bottom}
+.ui-select-menu.is-closing{animation:ui-pop-out var(--motion-fast) var(--ease-out) both;pointer-events:none}
+.ui-select-menu::-webkit-scrollbar{width:7px}
+.ui-select-menu::-webkit-scrollbar-thumb{background:var(--scrollbar-thumb);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
+.ui-select-option{display:flex;align-items:center;justify-content:space-between;gap:18px;width:100%;min-height:32px;padding:6px 9px 6px 10px;border:0;border-radius:7px;background:transparent;color:var(--text);font:inherit;line-height:1.35;text-align:left;white-space:nowrap;cursor:pointer;outline:none;transition:background-color var(--motion-fast) var(--ease-out),color var(--motion-fast) var(--ease-out)}
+.ui-select-option-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ui-select-option:hover:not(:disabled),.ui-select-option.is-active:not(:disabled){background:var(--soft)}
+.ui-select-option[aria-selected="true"]{color:var(--accent-text);font-weight:600}
+.ui-select-option[aria-selected="true"] .ui-select-check{opacity:1;transform:none}
+.ui-select-option:disabled{color:var(--text-disabled);cursor:not-allowed}
+.ui-select-check{display:inline-flex;align-items:center;justify-content:center;flex:0 0 14px;color:var(--accent-text);opacity:0;transform:scale(.7);transition:opacity var(--motion-fast) var(--ease-out),transform var(--motion-fast) var(--ease-out)}
+.ui-select-group{padding:7px 9px 3px;color:var(--faint);font-size:10px;font-weight:600;line-height:1.4;letter-spacing:.45px;text-transform:uppercase;white-space:nowrap}
+.ui-select-group:not(:first-child){margin-top:4px;padding-top:9px;border-top:1px solid var(--border)}
+
+/* Native select stays as the paint/layout source; an aligned transparent proxy owns input. */
+.ui-select{position:relative;display:inline-flex;align-items:center;max-width:100%;vertical-align:middle}
+.ui-select>.ui-native-select{pointer-events:none}
+.ui-select>.ui-select-proxy{position:absolute;inset:0;width:100%;height:100%;z-index:2;padding:0;margin:0;border:0;background:transparent;appearance:none;opacity:0;cursor:pointer;outline:none}
+.ui-select.is-disabled>.ui-select-proxy{cursor:not-allowed}
+.ui-select:has(>.ui-select-proxy:focus-visible)>.ui-native-select{outline:2px solid var(--accent);outline-offset:1px;box-shadow:0 0 0 3px var(--focus-ring)}
+

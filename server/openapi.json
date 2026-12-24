@@ -1,0 +1,90 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Aila Studio Local Backend API",
+    "version": "0.3.2"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8134"
+    }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "服务身份与健康"
+      }
+    },
+    "/api/version": {
+      "get": {
+        "summary": "版本信息"
+      }
+    },
+    "/api/engine/status": {
+      "get": {
+        "summary": "上游引擎状态"
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "summary": "读取模型默认值"
+      },
+      "put": {
+        "summary": "保存模型默认值"
+      }
+    },
+    "/api/chat/completions": {
+      "post": {
+        "summary": "校验并代理流式或非流式对话"
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "summary": "OpenAI 兼容对话代理"
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "summary": "模型列表"
+      }
+    },
+    "/api/library": {
+      "get": {
+        "summary": "本地模型清单"
+      }
+    },
+    "/api/discover/search": {
+      "get": {
+        "summary": "Hugging Face 公共元数据搜索"
+      }
+    },
+    "/api/discover/model": {
+      "get": {
+        "summary": "Hugging Face 模型详情"
+      }
+    },
+    "/api/update/config": {
+      "get": {
+        "summary": "更新配置"
+      },
+      "post": {
+        "summary": "保存并校验更新配置"
+      }
+    },
+    "/api/update/check": {
+      "post": {
+        "summary": "检查远端源码提交"
+      }
+    },
+    "/api/update/apply": {
+      "post": {
+        "summary": "克隆或 fast-forward 源码副本；可选 force=true 跳过脏工作区检查"
+      }
+    },
+    "/api/server/toggle": {
+      "post": {
+        "summary": "开关本地 API"
+      }
+    }
+  }
+}

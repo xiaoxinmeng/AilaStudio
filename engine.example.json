@@ -1,0 +1,7 @@
+{
+  "managed": false,
+  "engine_url": "http://127.0.0.1:1234",
+  "managed_engine_exe": "PATH_TO_AILA/app/AilaServer.exe",
+  "model_dir": "PATH_TO_MODELS/Qwen4-35B-A3B-BNB-NF4",
+  "dflash_model_dir": "PATH_TO_MODELS/Qwen4-35B-A3B-Dflash2"
+}

@@ -1,0 +1,15 @@
+/* Aila Studio · chat-header new-window trigger and tooltip layering.
+   Parameter drawer chrome lives in ref-params.css as its single owner. */
+.ref-chat-head { padding-right: 6px; }
+.ref-chat-head .head-actions { gap: 6px; }
+body:has(#menuRoot:not(:empty)) #refNewWindowToggle {
+  background: var(--soft-2);
+  color: var(--text);
+}
+
+/* While a popup menu is open, its trigger's hover tip must not cover the menu
+   (the trigger tip must not cover its new-window menu). */
+body:has(#menuRoot:not(:empty)) .ref-tip {
+  opacity: 0;
+  visibility: hidden;
+}

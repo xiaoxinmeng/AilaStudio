@@ -1,0 +1,40 @@
+{
+  "name": "Aila Studio",
+  "version": "0.3.2",
+  "product_line": "local-ai-workbench",
+  "engine_project": "Aila",
+  "engine_runtime_version_reference": "0.4.2 (separate project; not bundled)",
+  "legacy_compat": {
+    "env_prefix": "AILI_*",
+    "runtime_filename": "AilaStudio.exe",
+    "old_runtime_filename": "Aili.exe",
+    "local_storage_key": "aila-studio-state-v1",
+    "server_db_filename": "aili-server.sqlite3",
+    "version_check_accepts": [
+      "Aila Studio",
+      "Aila Ui",
+      "AILI"
+    ]
+  },
+  "layout": {
+    "web": "web/index.html, web/favicon.svg, web/styles.css, web/js/",
+    "backend": "server/server.py, server/studio_ext.py",
+    "native_shell_source": "native/src/AiliClient.cs",
+    "native_build_script": "native/build_native.ps1",
+    "docs": "docs/"
+  },
+  "separation": {
+    "bundled_engine_binaries": false,
+    "bundled_models": false
+  },
+  "feature_boundaries": {
+    "lm_studio_branding": false,
+    "discover": "Hugging Face public metadata and README; public file downloads via a resumable local queue",
+    "updates": "GitHub source repository git pull into a separate source working copy; no deployment or restart"
+  },
+  "authors": [
+    "DeepSeek 智能体（DeepSeek Agent）",
+    "xiaoxinmeng"
+  ],
+  "license": "MIT"
+}

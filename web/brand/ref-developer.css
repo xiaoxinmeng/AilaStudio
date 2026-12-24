@@ -7,30 +7,30 @@
 :root{--dev-purple-text:#6532c9;--dev-gutter-text:#376d84;--dev-json-key:#a31515;--dev-json-str:#0451a5;--dev-json-num:#098658;--dev-json-bool:#0000ff}
 html[data-theme="dark"]{--dev-purple-text:#c6a8ff;--dev-gutter-text:#8ec7d9;--dev-json-key:#ce9178;--dev-json-str:#9cdcfe;--dev-json-num:#b5cea8;--dev-json-bool:#6cb6ff}
 
-.dev-view{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--surface)}
+.dev-view{position:relative;display:grid;grid-template-columns:minmax(0,1fr) var(--dev-aside-w);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top aside" "main aside";height:100%;min-height:0;background:var(--surface);--dev-aside-w:280px;transition:grid-template-columns var(--motion-slow) var(--ease-out)}
+.dev-view.is-aside-collapsed{grid-template-columns:minmax(0,1fr) 0px}
 
 /* ---------- left developer navigation ---------- */
-.devnav-head{font-size:12px;color:var(--text-2);padding:12px 15px 7px;letter-spacing:.1px}
-.devnav-item{display:flex;align-items:center;gap:8px;width:100%;height:29px;padding:0 12px;text-align:left;font-size:12px;color:var(--text-2);border-radius:0;position:relative;transition:background-color var(--motion-fast) var(--ease-out),color var(--motion-fast) var(--ease-out)}
+/* Navigation rows follow the same inset, rhythm and accent treatment as Chat / Library. */
+.devnav-head{height:30px;display:flex;align-items:center;padding:0 10px;margin-bottom:4px;flex:0 0 auto;font-size:13px;font-weight:600;letter-spacing:.1px;color:var(--text-2)}
+.devnav-item{display:flex;align-items:center;gap:8px;width:100%;height:29px;padding:0 10px;text-align:left;font-size:12.5px;color:var(--text-2);border-radius:6px;position:relative;flex:0 0 auto;transition:background-color var(--motion-fast) var(--ease-out),color var(--motion-fast) var(--ease-out)}
 .devnav-item:hover:not(.active){background:var(--hover);color:var(--text)}
 .devnav-item.active:not(.devnav-main){background:var(--accent-fill);color:var(--text-on-accent);font-weight:500}
+.devnav-item.active:not(.devnav-main):hover{background:var(--accent-fill);color:var(--text-on-accent)}
 .devnav-item .icon{width:15px;height:15px;flex-shrink:0}
-.devnav-main{margin:1px 8px;width:calc(100% - 16px);border-radius:7px;height:30px}
-/* Local Server is the active primary section, distinct from the blue REST document selection. */
+.devnav-main{margin:0;width:100%;border-radius:6px;height:29px}
+/* Local Server marks the active primary section; the selected REST document stays the blue row. */
 .devnav-main.active,.devnav-main.active:hover{background:var(--soft-2);color:var(--text);font-weight:600;box-shadow:none}
-.devnav-rule{height:1px;background:var(--border);margin:8px 0 4px}
-.devnav-group{font-size:9.5px;font-weight:700;letter-spacing:.55px;text-transform:uppercase;color:var(--faint);padding:10px 15px 4px}
-.devnav-item:not(.devnav-main){padding-left:15px;padding-right:10px}
+.devnav-rule{height:1px;flex:0 0 auto;background:var(--border);margin:8px 0 4px}
+.devnav-group{flex:0 0 auto;font-size:10px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);padding:10px 10px 4px}
 .devnav-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.devnav-foot{display:flex;align-items:center;gap:7px;padding:9px 11px;border-top:1px solid var(--border);position:sticky;bottom:0;margin-top:auto;background:var(--surface-sidebar)}
-.devnav-stat{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .dev-method{font-family:"Cascadia Code",Consolas,monospace;font-size:8.5px;font-weight:700;line-height:1;letter-spacing:.1px;padding:2px 4px;border:1px solid currentColor;border-radius:4px;color:var(--ok-text);flex-shrink:0}
 .dev-method.post{color:var(--accent-text)}.dev-method.put{color:var(--warn)}.dev-method.patch,.dev-method.sse{color:var(--dev-purple-text)}.dev-method.delete{color:var(--danger-text)}.dev-method.other{color:var(--muted)}
 .devnav-item.active .dev-method{color:#fff;border-color:rgba(255,255,255,.6)}
 
 /* ---------- server top toolbar ---------- */
-.dev-topbar{display:flex;align-items:center;gap:7px;min-height:54px;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
+.dev-topbar{grid-area:top;min-width:0;display:flex;align-items:center;gap:7px;min-height:54px;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--surface)}
 .dev-status-pill{display:inline-flex;align-items:center;gap:10px;height:30px;padding:0 9px 0 11px;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--text-2)}
 .dev-status-pill.on{color:var(--text)}
 .dev-status-pill.off{color:var(--muted)}
@@ -47,10 +47,10 @@ html[data-theme="dark"]{--dev-purple-text:#c6a8ff;--dev-gutter-text:#8ec7d9;--de
 .dev-url{font-family:"Cascadia Code",Consolas,monospace;font-size:11px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 7px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 
 /* ---------- body split ---------- */
-.dev-body{position:relative;flex:1;min-height:0;display:flex;--dev-aside-w:250px}
-.dev-main{flex:1;min-width:0;overflow-y:auto;padding:16px 22px 26px;background:var(--surface)}
-.dev-aside{--dock-w:var(--dev-aside-w);width:var(--dev-aside-w);flex:0 0 auto;border-left:1px solid var(--border);background:var(--bg);overflow-y:auto;overflow-x:hidden;padding-bottom:16px}
-.dev-body.is-aside-collapsed .dev-aside{width:0;opacity:0;border-left-width:0;padding:0;overflow:hidden;pointer-events:none}
+.dev-body{display:contents}
+.dev-main{grid-area:main;min-width:0;min-height:0;overflow-y:auto;padding:16px 22px 26px;background:var(--surface)}
+.dev-aside{--dock-w:var(--dev-aside-w);grid-area:aside;width:100%;min-width:0;min-height:0;border-left:1px solid var(--border);background:var(--bg);overflow-y:auto;overflow-x:hidden;padding-bottom:16px;opacity:1;transform:none;transition:opacity var(--motion-slow) var(--ease-out),transform var(--motion-slow) var(--ease-out),border-color var(--motion-slow) var(--ease-out)}
+.dev-body.is-aside-collapsed .dev-aside{opacity:0;transform:translateX(12px);border-left-width:0;border-left-color:transparent;overflow:hidden;pointer-events:none}
 .dev-aside-toggle .icon{transform:scaleX(-1)}
 .dev-aside-toggle[aria-expanded="true"]{background:var(--soft);color:var(--text)}
 .dev-aside-empty{min-height:250px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;color:var(--muted);font-size:11.5px;text-align:center;padding:20px}
@@ -192,15 +192,13 @@ html[data-theme="dark"]{--dev-purple-text:#c6a8ff;--dev-gutter-text:#8ec7d9;--de
 
 /* ---------- responsive ---------- */
 @media(max-width:1400px){
-  .dev-body{--dev-aside-w:230px}
+  .dev-view{--dev-aside-w:260px}
   .dev-url{max-width:180px}
   .dev-ep-base{max-width:180px}
 }
 @media(max-width:1180px){
-  .dev-body{--dev-aside-w:250px}
-  .dev-aside{position:absolute;right:0;top:0;bottom:0;z-index:20;box-shadow:var(--shadow-popover)}
-  .dev-body.is-aside-collapsed .dev-aside{box-shadow:none}
-  .dev-topbar{flex-wrap:wrap;min-height:44px}
+  .dev-view{--dev-aside-w:280px}
+  .dev-topbar{flex-wrap:wrap;gap:5px;min-height:44px;padding-left:12px;padding-right:12px}
   .dev-reach,.dev-url,#devCopyUrl{display:none}
   .dev-mcp-path{max-width:200px}
   .dev-ep-desc{display:none}
@@ -250,5 +248,26 @@ html[data-theme="dark"] .dev-ready-pill{border-color:#2f8f6b;color:#66d7a5;backg
 .dev-load-progress{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--accent-soft)}
 .dev-load-progress i{display:block;height:100%;background:var(--accent);transition:width var(--motion-base) var(--ease-out)}
 .dev-model-select:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
-@media(max-width:700px){.dev-model-ready .dev-model-bottom{flex-wrap:wrap}.dev-model-idwrap{flex:1 1 100%}.dev-model-actions{margin-left:0;width:100%;justify-content:flex-end}}
-@media(prefers-reduced-motion:reduce){.dev-loading-spin .icon{animation:none}.dev-load-progress i{transition:none}}
+.dev-load-progress.is-indeterminate i{width:32%;animation:dev-service-load-sweep 1.25s ease-in-out infinite}
+@keyframes dev-service-load-sweep{0%{transform:translateX(-110%)}100%{transform:translateX(330%)}}
+.dev-model-loading .dev-model-actions{gap:7px}
+.dev-cancel-load.btn{color:var(--text)}
+.dev-eject.btn.is-busy .icon{animation:ui-spin 1.05s linear infinite}
+.dev-error-pill{border-color:#e5a3a3;color:#b42318;background:#fff5f5}
+html[data-theme="dark"] .dev-error-pill{border-color:#8d3e3e;color:#ff9b9b;background:#321f22}
+.dev-model-error .dev-model-name{color:#b42318}
+html[data-theme="dark"] .dev-model-error .dev-model-name{color:#ff9b9b}
+.dev-model-error:hover{border-color:#e5a3a3}
+@media(max-width:700px){
+  /* The desktop host keeps its navigation rail on narrow viewports. Give the
+     service page the remaining main column and let each instance card stack. */
+  .dev-view{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top" "main"}
+  .dev-topbar{grid-area:top}
+  .dev-main{grid-area:main;min-width:0;padding:10px}
+  .dev-view #devAside,.dev-aside-toggle{display:none}
+  .dev-model-ready .dev-model-bottom,.dev-model-loading .dev-model-bottom{flex-wrap:wrap}
+  .dev-model-idwrap{flex:1 1 100%}
+  .dev-model-actions{margin-left:0;width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .dev-loaded-list{min-width:0}
+}
+@media(prefers-reduced-motion:reduce){.dev-loading-spin .icon,.dev-eject.btn.is-busy .icon{animation:none}.dev-load-progress i{transition:none}.dev-load-progress.is-indeterminate i{animation:none;transform:none;width:100%}}

@@ -47,7 +47,14 @@
   function toggleInfoAside() {
     const open = infoOpen(), setup = !open, trigger = $('#libInfoToggle'), aside = $('#libInfoAside');
     const hadFocus = !!(aside && aside.contains(document.activeElement)), triggerHadFocus = document.activeElement === trigger;
-    state.ui.libInfoOpen = !open; AS.save(); AS.renderLibrary();
+    state.ui.libInfoOpen = !open; AS.save();
+    // Keep the inspector and toolbar trigger mounted so both can animate between states.
+    if (aside) {
+      aside.classList.toggle('is-collapsed', open);
+      aside.inert = open;
+      if (open) aside.setAttribute('aria-hidden', 'true'); else aside.removeAttribute('aria-hidden');
+    }
+    syncInfoToggle(!open); wireInfoOverlay(!open && !!aside);
     if (AS.shell && AS.shell.placeRightDockToggle) AS.shell.placeRightDockToggle();
     const next = $('#libInfoToggle');
     if (setup) {
@@ -114,24 +121,17 @@
     const cards = shown.map(m => {
       const selected = state.ui.libSelected === m.id;
       const loaded = isLoaded(m);
-      const flag = m.configured
-        ? '<span class="badge green">' + (loaded ? '已加载' : '默认模型') + '</span>'
-        : (m.role ? '<span class="badge purple">' + esc(m.role) + '</span>' : '');
+      const flag = loaded
+        ? '<span class="badge green">已加载</span>'
+        : m.configured ? '<span class="badge green">默认模型</span>' : (m.role ? '<span class="badge purple">' + esc(m.role) + '</span>' : '');
       const ctx = AS.modelPanel.contextLabel(m.context_max);
       const canLoad = m.type === 'LLM';
-      const useLabel = m.configured ? (loaded ? '对话' : (engineReady ? '未加载' : '加载')) : '需配置';
+      const useLabel = loaded ? '对话' : (canLoad ? '加载' : '不可用');
       const label = modelLabel(m);
       const useAria = esc(label) + ' ' + useLabel;
-      const blockedReason = engine.managed
-        ? '当前受管引擎正在服务其他模型；请先卸载，再加载此本地模型。'
-        : '当前推理服务由外部引擎提供，未加载此本地模型；请改用受管引擎加载后再对话。';
       const useBtn = !canLoad
-        ? '<button class="btn sm" disabled title="当前引擎仅加载语言模型">使用</button>'
-        : !m.configured
-          ? '<button class="btn sm" disabled title="受管引擎仅加载配置中的模型；请在 Server Settings 切换受管模型目录后重启">' + useLabel + '</button>'
-          : engineReady && !loaded
-            ? '<button class="btn sm" disabled title="' + blockedReason + '">' + useLabel + '</button>'
-            : '<button class="btn primary sm" data-lib-act="use" data-id="' + esc(m.id) + '" aria-label="' + useAria + '">' + useLabel + '</button>';
+        ? '<button class="btn sm" disabled title="当前引擎仅加载语言模型，草稿等配套模型由父模型管理">使用</button>'
+        : '<button class="btn' + (loaded ? ' primary' : '') + ' sm" data-lib-act="use" data-id="' + esc(m.id) + '" aria-label="' + useAria + '">' + useLabel + '</button>';
       return '<article class="rl-card' + (selected ? ' selected' : '') + (showFilenames && weightFile(m) ? ' show-filename' : '') + '" data-lib-card="' + esc(m.id) + '" tabindex="0"' + (selected ? ' aria-current="true"' : '') + ' aria-label="' + esc(label + ' · ' + typeLabel(m.type)) + '">' +
         '<div class="rl-card-top"><span class="rl-glyph">' + icon(glyphFor(m)) + '</span>' +
           '<div class="rl-card-id"><div class="rl-card-name" title="' + esc(label) + '">' + esc(label) + '</div>' +

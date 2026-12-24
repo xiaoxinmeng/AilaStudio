@@ -31,6 +31,12 @@ HF_HOSTS = frozenset({
     "cas-bridge.xethub.hf.co",
     "hf.co",
 })
+HF_PROXY_BASE = "https://hf-mirror.com"
+HF_MIRROR_HOSTS = frozenset({
+    "hf-mirror.com",
+    "www.hf-mirror.com",
+    "cdn-lfs.hf-mirror.com",
+})
 USER_AGENT = "AilaStudio/0.3.2"
 CHUNK_SIZE = 256 * 1024
 PROGRESS_SAVE_INTERVAL = 2.0
@@ -134,10 +140,10 @@ class DownloadTask:
     ROW_FIELDS = (
         "id", "repo", "file", "revision", "url", "etag", "last_modified", "dest", "part", "name", "kind",
         "state", "downloaded_bytes", "total_bytes", "error", "message",
-        "created_at", "updated_at", "completed_at",
+        "created_at", "updated_at", "completed_at", "root", "use_proxy",
     )
 
-    def __init__(self, repo, file, revision, dest, part, url):
+    def __init__(self, repo, file, revision, dest, part, url, root=None, use_proxy=False):
         self.id = uuid.uuid4().hex[:12]
         self.repo = repo
         self.file = file
@@ -147,6 +153,8 @@ class DownloadTask:
         self.last_modified = ""
         self.dest = str(dest)
         self.part = str(part)
+        self.root = str(root if root is not None else Path(dest).parent)
+        self.use_proxy = bool(use_proxy)
         self.name = repo.replace("/", " : ", 1)
         self.kind = "model"
         self.state = "queued"
@@ -198,6 +206,8 @@ class DownloadTask:
             "dest": self.dest,
             "dest_name": dest.name,
             "file_exists": dest.is_file(),
+            "use_proxy": self.use_proxy,
+            "route": "proxy" if self.use_proxy else "direct",
         }
 
     def to_row(self):
@@ -205,11 +215,17 @@ class DownloadTask:
 
 
 class DownloadManager:
-    def __init__(self, download_dir, state_path=None, allowed_hosts=None, max_concurrent=2):
+    def __init__(self, download_dir, state_path=None, allowed_hosts=None, max_concurrent=2, legacy_roots=None):
         self.download_dir = Path(download_dir).expanduser().resolve()
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = Path(state_path).expanduser().resolve() if state_path else self.download_dir / 'downloads-state.json'
         self.allowed_hosts = frozenset(allowed_hosts or HF_HOSTS)
+        self.known_roots = {self.download_dir}
+        for legacy in legacy_roots or ():
+            try:
+                self.known_roots.add(Path(legacy).expanduser().resolve())
+            except (TypeError, ValueError, OSError):
+                pass
         self.max_concurrent = max(1, int(max_concurrent))
         self.lock = threading.RLock()
         self.tasks = {}
@@ -241,24 +257,55 @@ class DownloadManager:
         if not isinstance(rows, list):
             self._record_error('下载状态文件格式无效，已忽略历史')
             return
+        if isinstance(raw, dict) and isinstance(raw.get('roots'), list):
+            for saved_root in raw.get('roots'):
+                if isinstance(saved_root, str) and saved_root.strip():
+                    try:
+                        self.known_roots.add(Path(saved_root).expanduser().resolve())
+                    except (ValueError, OSError):
+                        pass
         skipped = 0
         for row in rows:
             if not isinstance(row, dict):
                 skipped += 1
                 continue
             try:
+                dest_value = Path(str(row.get('dest') or ''))
+                part_value = Path(str(row.get('part') or ''))
+                saved_root = row.get('root')
+                if isinstance(saved_root, str) and saved_root.strip():
+                    task_root = Path(saved_root).expanduser().resolve()
+                    if task_root not in self.known_roots:
+                        raise ValueError('unknown download root')
+                else:
+                    task_root = None
+                    for candidate in sorted(self.known_roots, key=lambda p: -len(str(p))):
+                        try:
+                            self._confined(dest_value, candidate)
+                            self._confined(part_value, candidate)
+                            task_root = candidate
+                            break
+                        except (ValueError, OSError):
+                            continue
+                    if task_root is None:
+                        raise ValueError('legacy download path outside known roots')
+                proxy_flag = row.get('use_proxy', False)
+                if not isinstance(proxy_flag, bool):
+                    raise ValueError('invalid proxy flag')
                 task = DownloadTask(
                     valid_repo(row.get('repo')),
                     safe_relative_file(row.get('file')),
                     valid_revision(row.get('revision')),
-                    self._confined(Path(str(row.get('dest') or ''))),
-                    self._confined(Path(str(row.get('part') or ''))),
+                    self._confined(dest_value, task_root),
+                    self._confined(part_value, task_root),
                     str(row.get('url') or ''),
+                    root=task_root, use_proxy=proxy_flag,
                 )
             except (ValueError, OSError):
                 skipped += 1
                 continue
-            if not task.url or _host_of(task.url) not in self.allowed_hosts:
+            permitted_hosts = (self.allowed_hosts | HF_MIRROR_HOSTS) if task.use_proxy else self.allowed_hosts
+            if not task.url or _host_of(task.url) not in permitted_hosts:
                 skipped += 1
                 continue
             task.id = str(row.get('id') or task.id)
@@ -302,7 +349,7 @@ class DownloadManager:
             self._record_error('已跳过 %d 条无效的下载历史记录' % skipped)
 
     def _save_locked(self):
-        payload = {'version': 1, 'saved_at': _now(), 'tasks': [task.to_row() for task in self.tasks.values()]}
+        payload = {'version': 1, 'saved_at': _now(), 'roots': sorted(str(root) for root in self.known_roots), 'tasks': [task.to_row() for task in self.tasks.values()]}
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(self.state_path.suffix + '.tmp')
@@ -313,10 +360,11 @@ class DownloadManager:
             self._record_error('保存下载状态失败：' + str(exc)[:300])
 
     # ---------- path safety ----------
-    def _confined(self, path):
+    def _confined(self, path, root=None):
         target = Path(path).resolve(strict=False)
+        boundary = Path(root) if root is not None else self.download_dir
         try:
-            target.relative_to(self.download_dir)
+            target.relative_to(boundary)
         except ValueError:
             raise ValueError("下载路径超出受控目录")
         return target
@@ -352,14 +400,17 @@ class DownloadManager:
             raise KeyError("下载任务不存在")
         return task
 
-    def _resolve_url(self, repo, revision, file):
-        return ("https://huggingface.co/" + repo + "/resolve/" + urllib.parse.quote(revision, safe="/")
+    def _resolve_url(self, repo, revision, file, use_proxy=False):
+        base = HF_PROXY_BASE if use_proxy else "https://huggingface.co"
+        return (base + "/" + repo + "/resolve/" + urllib.parse.quote(revision, safe="/")
                 + "/" + urllib.parse.quote(file, safe="/") + "?download=true")
 
-    def create(self, repo, file, revision='main'):
+    def create(self, repo, file, revision='main', use_proxy=False):
         repo = valid_repo(repo)
         relative = safe_relative_file(file)
         revision = valid_revision(revision)
+        if not isinstance(use_proxy, bool):
+            raise ValueError('代理选项必须是布尔值')
         with self.lock:
             if self._shutdown:
                 raise ValueError("下载服务正在关闭")
@@ -368,7 +419,7 @@ class DownloadManager:
                     return task.public()
             dest = self._allocate_dest(repo, relative)
             part = Path(str(dest) + '.part')
-            task = DownloadTask(repo, relative, revision, dest, part, self._resolve_url(repo, revision, relative))
+            task = DownloadTask(repo, relative, revision, dest, part, self._resolve_url(repo, revision, relative, use_proxy), root=self.download_dir, use_proxy=use_proxy)
             if part.is_file():
                 task.downloaded_bytes = part.stat().st_size
             self.tasks[task.id] = task
@@ -520,8 +571,24 @@ class DownloadManager:
     def _spawn(args):
         subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
+    def retarget(self, path):
+        """Change where new tasks are written without orphaning existing task paths."""
+        target = Path(path).expanduser().resolve()
+        with self.lock:
+            if target == self.download_dir:
+                return str(target)
+            active = sum(1 for task in self.tasks.values() if task.state in ACTIVE_STATES)
+            if active:
+                raise RuntimeError('仍有 %d 个下载任务未结束，请先完成或取消后再更改模型目录' % active)
+            previous = self.download_dir
+            target.mkdir(parents=True, exist_ok=True)
+            self.download_dir = target
+            self.known_roots.add(target)
+            self._save_locked()
+            return str(previous)
+
     def config(self):
-        return {'ok': True, 'download_dir': str(self.download_dir), 'allowed_hosts': sorted(self.allowed_hosts), 'max_concurrent': self.max_concurrent, 'state_path': str(self.state_path), 'last_error': self.last_error}
+        return {'ok': True, 'download_dir': str(self.download_dir), 'allowed_hosts': sorted(self.allowed_hosts), 'proxy_base': HF_PROXY_BASE, 'proxy_hosts': sorted(HF_MIRROR_HOSTS), 'max_concurrent': self.max_concurrent, 'state_path': str(self.state_path), 'last_error': self.last_error}
 
     def snapshot(self):
         with self.lock:
@@ -562,7 +629,8 @@ class DownloadManager:
                 self._pump_locked()
 
     def _download(self, task):
-        if _host_of(task.url) not in self.allowed_hosts:
+        permitted_hosts = (self.allowed_hosts | HF_MIRROR_HOSTS) if task.use_proxy else self.allowed_hosts
+        if _host_of(task.url) not in permitted_hosts:
             raise IOError('下载地址不在允许的主机列表内')
         dest = Path(task.dest)
         part = Path(task.part)
@@ -571,7 +639,7 @@ class DownloadManager:
         # empty ProxyHandler disabled it, so Hugging Face downloads failed on
         # machines whose system proxy is the only working route to the internet.
         # Redirects are still checked hop by hop against the explicit allowlist.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), _TrustedRedirect(self.allowed_hosts))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(), _TrustedRedirect(permitted_hosts))
         restarted = False
         while True:
             if task.cancel_event.is_set():

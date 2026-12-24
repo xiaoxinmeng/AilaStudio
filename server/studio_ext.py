@@ -180,6 +180,11 @@ def scan_library(models_root, configured_model='', draft_model='', downloads_dir
     roots = []
     for p in (models_root, downloads_dir):
         if p and Path(p).is_dir() and Path(p).resolve() not in [r.resolve() for r in roots]: roots.append(Path(p))
+    def _positive_ctx(v):
+        if isinstance(v, bool): return 0
+        try: n = int(v)
+        except (TypeError, ValueError): return 0
+        return n if n > 0 else 0
     out = []
     for root in roots:
         for d in sorted(root.iterdir(), key=lambda x: x.name.lower()):
@@ -189,7 +194,12 @@ def scan_library(models_root, configured_model='', draft_model='', downloads_dir
             try:
                 cfg = json.loads((d / 'config.json').read_text(encoding='utf-8'))
                 item['architecture'] = ','.join(cfg.get('architectures') or []) or str(cfg.get('model_type') or '')
-                item['context_max'] = int(cfg.get('max_position_embeddings') or cfg.get('max_seq_len') or 0)
+                text_cfg = cfg.get('text_config') if isinstance(cfg.get('text_config'), dict) else {}
+                for raw in (cfg.get('max_position_embeddings'), cfg.get('max_seq_len'), text_cfg.get('max_position_embeddings'), text_cfg.get('max_seq_len')):
+                    n = _positive_ctx(raw)
+                    if n:
+                        item['context_max'] = n
+                        break
                 q = cfg.get('quantization_config') or {}; item['quantization'] = str(q.get('quant_method') or q.get('quant_type') or '')
             except Exception: pass
             total = 0; files = []

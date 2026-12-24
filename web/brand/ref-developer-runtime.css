@@ -1,0 +1,50 @@
+/* Aila Studio · Developer → Runtime Settings
+   The compact runtime control panel follows the runtime-manager reference:
+   one full-width switch, two precise selects and an update switch. Scoped to
+   the Developer panel so other settings keep their existing density. */
+.ref-set-apppage .dev-rt-group { margin-bottom: 17px; }
+.ref-set-apppage .dev-rt-heading { margin: 17px 0 10px; color: var(--rs-text); font-size: 14px; font-weight: 600; line-height: 1.4; letter-spacing: -.08px; }
+.ref-set-apppage .dev-rt-card.ref-set-card { overflow: hidden; border-radius: 12px; background: var(--rs-card); }
+.ref-set-apppage .dev-rt-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 73px; padding: 15px 16px 14px; border-bottom: 1px solid var(--rs-line); transition: background-color .14s ease; }
+.ref-set-apppage .dev-rt-row:last-child { border-bottom: 0; }
+.ref-set-apppage .dev-rt-row:hover { background: color-mix(in srgb, var(--rs-hover) 38%, transparent); }
+.ref-set-apppage .dev-rt-row.is-dependency-disabled:hover { background: transparent; }
+.dev-rt-copy { flex: 1 1 auto; min-width: 0; }
+.dev-rt-title { color: var(--rs-text); font-size: 13.8px; font-weight: 600; line-height: 1.48; letter-spacing: -.04px; }
+.dev-rt-desc { max-width: 475px; margin-top: 2px; color: var(--rs-muted); font-size: 12px; line-height: 1.56; overflow-wrap: anywhere; }
+.dev-rt-requires { color: color-mix(in srgb, var(--rs-blue) 72%, var(--rs-muted)); white-space: normal; }
+.dev-rt-control { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-width: 42px; }
+
+/* switches in this panel use the reference 42 × 24 geometry */
+.ref-set-apppage .dev-rt-switch.switch { position: relative; display: inline-block; flex: 0 0 auto; width: 42px; height: 24px; padding: 0; border-radius: 999px; background: transparent; cursor: pointer; vertical-align: middle; }
+.ref-set-apppage .dev-rt-switch.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.ref-set-apppage .dev-rt-switch.switch > span { position: absolute; inset: 0; display: block; width: 42px; height: 24px; border-radius: 999px; background: color-mix(in srgb, var(--rs-muted) 29%, var(--rs-card)); box-shadow: inset 0 0 0 1px rgba(20,20,35,.045); transition: background-color .16s ease; }
+.ref-set-apppage .dev-rt-switch.switch > span::before, .ref-set-apppage .dev-rt-switch.switch > span::after { content: ""; position: absolute; border-radius: 50%; }
+.ref-set-apppage .dev-rt-switch.switch > span::before { top: 2px; left: 2px; width: 20px; height: 20px; background: #fff; box-shadow: 0 1px 3px rgba(15,15,25,.24); transition: transform .16s ease; }
+.ref-set-apppage .dev-rt-switch.switch > span::after { display: none; }
+.ref-set-apppage .dev-rt-switch.switch input:checked + span { background: var(--rs-blue); }
+.ref-set-apppage .dev-rt-switch.switch input:checked + span::before { transform: translateX(18px); }
+.ref-set-apppage .dev-rt-switch.switch input:focus-visible + span { outline: 2px solid color-mix(in srgb, var(--rs-blue) 72%, transparent); outline-offset: 2px; }
+.ref-set-apppage .dev-rt-switch.switch input:disabled + span { opacity: .55; cursor: default; }
+
+/* compact native selects, no duplicate enhancer chrome */
+.dev-rt-selectwrap { position: relative; display: inline-flex; align-items: center; }
+.ref-set-apppage .dev-rt-select { appearance: none; -webkit-appearance: none; width: 164px; height: 34px; margin: 0; padding: 0 31px 0 12px; border: 1px solid var(--rs-border); border-radius: 9px; background: var(--rs-input); color: var(--rs-text); font: inherit; font-size: 12.2px; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; cursor: pointer; box-shadow: 0 1px 2px rgba(20,20,35,.035); transition: border-color .14s ease, background-color .14s ease; }
+.ref-set-apppage .dev-rt-select:hover { border-color: color-mix(in srgb, var(--rs-muted) 48%, transparent); }
+.ref-set-apppage .dev-rt-select:focus-visible { outline: 2px solid color-mix(in srgb, var(--rs-blue) 58%, transparent); outline-offset: 2px; }
+.ref-set-apppage .dev-rt-select:disabled { opacity: .55; color: var(--rs-muted); background: var(--rs-seg); cursor: default; }
+.dev-rt-selectwrap > .icon { position: absolute; right: 10px; width: 12px; height: 12px; color: var(--rs-muted); pointer-events: none; }
+.dev-rt-select:disabled ~ .icon { opacity: .55; }
+
+/* loading and inline save feedback */
+.dev-rt-state { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 92px; padding: 18px; color: var(--rs-muted); font-size: 12px; line-height: 1.55; }
+.dev-rt-state > .icon { color: var(--rs-blue); width: 15px; height: 15px; }
+.dev-rt-state.bad { color: var(--rs-text); flex-wrap: wrap; text-align: center; }
+.dev-rt-state.bad > .icon { color: #d1435a; }
+.ref-set-apppage .dev-rt-state .ref-btn { height: 29px; padding: 0 11px; font-size: 11.5px; }
+.dev-rt-feedback { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; padding: 7px 10px; border-radius: 8px; color: var(--rs-muted); font-size: 11.1px; line-height: 1.55; }
+.dev-rt-feedback > .icon { width: 13px; height: 13px; margin-top: 2px; }
+.dev-rt-feedback.bad { border: 1px solid color-mix(in srgb, #d1435a 21%, var(--rs-line)); background: color-mix(in srgb, #d1435a 7%, var(--rs-card)); color: #b5233d; }
+html[data-theme="dark"] .dev-rt-feedback.bad { color: #ff9cac; }
+@media (prefers-reduced-motion: reduce) { .ref-set-apppage .dev-rt-row, .ref-set-apppage .dev-rt-switch.switch > span, .ref-set-apppage .dev-rt-switch.switch > span::before, .ref-set-apppage .dev-rt-select { transition-duration: .01ms; } }
+@media (max-width: 640px) { .ref-set-apppage .dev-rt-row { gap: 10px; padding: 13px 12px; } .dev-rt-title { font-size: 12.8px; } .dev-rt-desc { font-size: 11.1px; } .ref-set-apppage .dev-rt-select { width: 132px; padding-left: 9px; } }

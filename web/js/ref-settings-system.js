@@ -578,7 +578,6 @@
   function renderHardware() {
     const s = sysInfo(), err = sysError();
     const accel = pref('hardwareAcceleration') !== false;
-    const kv = pref('kvCacheGpu') !== false;
     const pendingWhy = t('common.pendingWhy'), pending = '<span class="ref-mini-badge" title="' + esc(pendingWhy) + '">' + esc(t('common.pending')) + '</span>';
     if (!s && !err) return '<div class="ssys-page" data-ssys-page="hardware"><div class="ssys-card ssys-card-pad"><div class="ssys-loading">' + icon('refresh', 'sm spin') + '<span>' + esc(t('ssys.hw.loading')) + '</span></div></div></div>';
     if (!s) return '<div class="ssys-page" data-ssys-page="hardware"><div class="ssys-card ssys-card-pad"><div class="ssys-inline-state bad">' + icon('alert', 'sm') + '<span>' + esc(err || t('ssys.hw.readFailed')) + '</span><button class="btn outline xs" id="ssysHwRetry">' + esc(t('ssys.retry')) + '</button></div></div></div>';
@@ -595,18 +594,58 @@
       '</div>' +
       section('GPU ' + pending, '<div class="ssys-card ssys-card-pad"><div class="ssys-gpu-detected"><span>' + esc(gpuStatus) + '</span><span class="grow"></span><button class="btn outline xs" id="ssysHwRefresh">' + icon('refresh', 'sm') + esc(t('ssys.refresh')) + '</button></div>' +
         '<div class="ssys-gpu-item"><span class="ssys-gpu-ic">' + icon('gpu') + '</span><span class="ssys-gpu-main"><span class="ssys-gpu-name">' + esc(s.gpu_name || t('ssys.hw.noGpu')) + '</span><span class="ssys-gpu-sub">' + esc(t('ssys.hw.gpuSubtitle', { size: vram ? bytes(vram) : unknown, vendor: s.gpu_vendor || t('ssys.hw.vendorUnknown') })) + '</span></span><span class="ssys-seg" role="group" aria-label="' + esc(t('ssys.hw.accelAria')) + '"><button type="button" data-ssys-accel="off" class="' + (accel ? '' : 'on') + '" disabled aria-disabled="true" title="' + esc(pendingWhy) + '">' + esc(t('ssys.hw.accelOff')) + '</button><button type="button" data-ssys-accel="on" class="' + (accel ? 'on' : '') + '" disabled aria-disabled="true" title="' + esc(pendingWhy) + '">' + esc(t('ssys.hw.accelOn')) + '</button></span></div>' +
-        '<div class="ssys-row ssys-row-tight"><div class="ssys-row-main"><div class="ssys-row-title">' + esc(t('ssys.hw.kvTitle')) + '</div><div class="ssys-row-desc">' + esc(t('ssys.hw.kvDesc')) + '</div></div><label class="switch" title="' + esc(pendingWhy) + '"><input type="checkbox" data-ssys-kv' + (kv ? ' checked' : '') + ' disabled aria-disabled="true"><span></span></label></div>' +
+        '<div class="ssys-row ssys-row-tight ssys-kv-row"><div class="ssys-row-main"><div class="ssys-row-title">' + esc(t('ssys.hw.kvTitle')) + '</div><div class="ssys-row-desc" data-ssys-kv-desc>' + esc(t('ssys.hw.kvLoading')) + '</div></div><label class="switch"><input type="checkbox" data-ssys-kv disabled aria-disabled="true" aria-label="' + esc(t('ssys.hw.kvTitle')) + '" aria-busy="true"><span></span></label></div>' +
       '</div>', '<span class="ssys-section-extra muted">' + esc(updated) + '</span>') +
       section(t('ssys.hw.resourceMonitor'), '<div class="ssys-res-grid"><div class="ssys-res-tile"><div class="ssys-res-top"><span>RAM + VRAM</span><span class="ssys-res-val" data-ssys-res-ram>' + bytes(used) + '</span></div><div class="ssys-meter"><i data-ssys-res-ram-bar style="width:' + pct + '%"></i></div><div class="ssys-res-sub" data-ssys-res-ram-sub>' + esc(t('ssys.hw.ramSummary', { avail: bytes(avail), total: bytes(ram) })) + '</div></div><div class="ssys-res-tile"><div class="ssys-res-top"><span>CPU</span><span class="ssys-res-val" data-ssys-res-cpu>' + cpuPct.toFixed(1) + '%</span></div><div class="ssys-meter cpu"><i data-ssys-res-cpu-bar style="width:' + Math.max(0, Math.min(100, cpuPct)) + '%"></i></div><div class="ssys-res-sub">' + esc(t('ssys.hw.liveFromApi')) + '</div></div></div>') +
       section(t('ssys.guard.title'), guardrailsHTML('hw')) +
       '<div class="ssys-flash" data-ssys-flash role="status" aria-live="polite"></div>' +
     '</div>';
   }
+  function loadKvCachePreference(root) {
+    const input = root.querySelector('[data-ssys-kv]');
+    if (!input) return;
+    const row = input.closest('.ssys-row'), desc = row && row.querySelector('[data-ssys-kv-desc]');
+    AS.api('/api/settings').then(function (result) {
+      if (!root.isConnected || !input.isConnected) return;
+      const saved = result && result.settings && result.settings.kv_cache_gpu;
+      if (typeof saved !== 'boolean') throw new Error(t('ssys.hw.kvUnsupported'));
+      cache.settings = result; cache.settingsAt = Date.now(); cache.settingsError = '';
+      setPref('kvCacheGpu', saved);
+      input.checked = saved;
+      input.disabled = false;
+      input.removeAttribute('aria-disabled');
+      input.removeAttribute('aria-busy');
+      if (desc) desc.textContent = t('ssys.hw.kvDesc');
+      input.onchange = async function () {
+        const wanted = input.checked;
+        input.disabled = true;
+        input.setAttribute('aria-busy', 'true');
+        const savedResult = await putSettings({ kv_cache_gpu: wanted }, root, wanted ? t('ssys.hw.kvOnFlash') : t('ssys.hw.kvOffFlash'));
+        if (!input.isConnected) return;
+        if (savedResult && savedResult.settings && typeof savedResult.settings.kv_cache_gpu === 'boolean') {
+          input.checked = savedResult.settings.kv_cache_gpu;
+          setPref('kvCacheGpu', input.checked);
+        } else {
+          input.checked = !wanted;
+        }
+        input.disabled = false;
+        input.removeAttribute('aria-busy');
+      };
+    }).catch(function (error) {
+      if (!root.isConnected || !input.isConnected) return;
+      const message = (error && error.message) || t('ssys.readFailed');
+      cache.settingsError = message; cache.settingsAt = Date.now();
+      input.checked = false; input.disabled = true; input.setAttribute('aria-disabled', 'true'); input.removeAttribute('aria-busy');
+      if (desc) desc.textContent = t('ssys.hw.kvReadFailed') + '：' + message;
+      flash(root, t('ssys.hw.kvReadFailed') + '：' + message, 'bad');
+    });
+  }
   function bindHardware(root) {
     const retry = root.querySelector('#ssysHwRetry');
     if (retry) retry.onclick = function () { retry.disabled = true; AS.api('/api/system').then(function (info) { settingsState().sys = info; settingsState().sysError = ''; repaint(root); }).catch(function (error) { settingsState().sysError = (error && error.message) || t('ssys.readFailed'); repaint(root); }); };
     const refresh = root.querySelector('#ssysHwRefresh'); if (refresh) refresh.onclick = function () { refresh.disabled = true; AS.api('/api/system').then(function (info) { settingsState().sys = info; settingsState().sysError = ''; repaint(root); }).catch(function (error) { settingsState().sysError = (error && error.message) || t('ssys.readFailed'); repaint(root); }); };
     bindGuardrails(root);
+    loadKvCachePreference(root);
   }
 
   /* ---------- about ---------- */
@@ -726,7 +765,11 @@
     const open = AS.openLoadModal;
     if (typeof open !== 'function' || open.__ssysGuardWrapped) return false;
     const wrapped = function (model) {
-      if (!AS.guardModelLoad(model)) return false;
+      // Resident models are rejected by the loader itself (with an Eject-first explanation).
+      // Do not let the memory estimate guard replace that explanation with an unrelated warning.
+      const target = model || { id: (AS.state && AS.state.activeModel) || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '', name: (AS.state && AS.state.activeModel) || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '' };
+      const resident = AS.modelPanel && typeof AS.modelPanel.isLive === 'function' && AS.modelPanel.isLive(target);
+      if (!resident && !AS.guardModelLoad(model)) return false;
       return open.apply(this, arguments);
     };
     wrapped.__ssysGuardWrapped = true;

@@ -26,20 +26,55 @@
     const k = n / 1024;
     return (k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')) + 'K';
   };
+  function modelMatches(m, values) {
+    const id = String((m && (m.id || m.name)) || ''), name = String((m && m.name) || '');
+    return values.some(function (value) { const key = String(value || ''); return !!key && (key === id || (!!name && key === name)); });
+  }
+  function loadingState(raw) { return ['loading', 'starting', 'initializing', 'warmup'].indexOf(String(raw || '').toLowerCase()) >= 0; }
+  function instanceIds(i) { return [i && i.model_id, i && i.id, i && i.model, i && i.model_name]; }
   MP.isLoaded = function (m) {
-    if (!m || m.configured !== true) return false;
+    if (!m || !MP.isLLM(m)) return false;
     const eng = AS.engine || {};
+    const instances = Array.isArray(eng.instances) ? eng.instances : [];
+    if (instances.length) return instances.some(function (i) { return i && i.state !== 'loading' && (i.ready === true || i.state === 'ready') && modelMatches(m, instanceIds(i)); });
     if (!(eng.ready && eng.managed && eng.modelId)) return false;
-    const activeId = String(eng.modelId);
-    return activeId === String(m.id || '') || !!(m.name && activeId === String(m.name));
+    return modelMatches(m, [eng.modelId]);
   };
-  MP.canUse = m => !!(MP.isLLM(m) && m.configured === true && MP.isLoaded(m));
+  // Loading is already resident: it consumes resources and its startup options are fixed too.
+  MP.isLoading = function (m) {
+    if (!m || !MP.isLLM(m)) return false;
+    const eng = AS.engine || {}, instances = Array.isArray(eng.instances) ? eng.instances : [];
+    if (instances.length) return instances.some(function (i) { return i && i.ready !== true && loadingState(i.state || i.status) && modelMatches(m, instanceIds(i)); });
+    // Legacy/global bridges have no per-instance inventory. A loading global engine cannot load another model.
+    const status = eng.status || {}, raw = eng.state || status.state || status.status;
+    if (!(eng.loading === true || loadingState(raw))) return false;
+    const ids = [eng.modelId, eng.model, status.model_id, status.modelId, status.model].filter(Boolean);
+    return !ids.length || modelMatches(m, ids);
+  };
+  // Ready or loading instances have fixed load-time parameters. They may be selected or ejected,
+  // but their launch settings must not be presented as editable until they are unloaded.
+  MP.isLive = function (m) {
+    if (typeof m === 'string' || typeof m === 'number') m = { id: String(m), name: String(m) };
+    if (!m || typeof m !== 'object') return false;
+    if (MP.isLoaded(m) || MP.isLoading(m)) return true;
+    const eng = AS.engine || {}, instances = Array.isArray(eng.instances) ? eng.instances : [];
+    // Keep this independent from Use in New Chat: an external/single engine may be ready with a model
+    // even though it is not chat-selectable through the managed instance list.
+    if (instances.length) return instances.some(function (i) { return i && (i.ready === true || i.state === 'ready') && modelMatches(m, instanceIds(i)); });
+    if (eng.ready === true || eng.state === 'ready') {
+      const status = eng.status || {}, ids = [eng.modelId, eng.model, eng.model_id, eng.model_name, status.model_id, status.modelId, status.model, status.model_name].filter(Boolean);
+      return !ids.length || modelMatches(m, ids);
+    }
+    return (Array.isArray(eng.models) ? eng.models : []).some(function (row) {
+      return row && (row.loaded === true || row.ready === true || row.state === 'ready') && modelMatches(m, [row.id || row.model_id || row.name || row.model]);
+    });
+  };
+  MP.canUse = m => !!(MP.isLLM(m) && MP.isLoaded(m));
   function useState(m) {
     const llm = !!MP.isLLM(m), configured = !!(m && m.configured === true);
     const ready = !!(AS.engine && AS.engine.ready), canUse = MP.canUse(m);
     let title = 'Chat requires a language model';
-    if (llm && !configured) title = 'Configure this model as the managed local model before using it';
-    else if (llm && !canUse) title = ready ? 'The running engine is not serving this local model' : 'Load this configured model before using it in a new conversation';
+    if (llm && !canUse) title = ready ? 'Load this local model to use it in a conversation' : 'Load this local model before using it in a new conversation';
     else if (canUse) title = 'Use this model in a new conversation';
     return { llm, configured, ready, canUse, title };
   }
@@ -109,7 +144,7 @@
     const s = useState(m);
     return '<div class="mi-actions">' +
       '<button type="button" class="mi-action" data-mi-act="use" title="' + esc(s.title) + '"' + (s.canUse ? '' : ' disabled') + '>' + icon('play', 'sm') + '<span>Use in New Chat</span></button>' +
-      '<button type="button" class="mi-action" data-mi-act="load" title="Open load settings">' + icon('code', 'sm') + '<span>Load Model</span></button>' +
+      (MP.isLive(m) ? '' : '<button type="button" class="mi-action" data-mi-act="load" title="Open load settings">' + icon('code', 'sm') + '<span>Load Model</span></button>') +
     '</div>';
   };
 
@@ -161,17 +196,18 @@
 
   function loadHTML(m, mode) {
     const scope = mode === 'server' ? 'dev' : 'lib';
-    const loaded = mode === 'server' ? !!m.loaded : MP.isLoaded(m);
+    const loading = MP.isLoading(m) || (mode === 'server' && m.loading === true && !m.loaded);
+    const live = !loading && (mode === 'server' ? !!m.loaded : MP.isLive(m));
     const configured = m.configured === true;
-    const stateText = loaded ? 'Loaded' : configured ? 'Ready to load' : 'Not loaded';
-    const detail = loaded ? 'This model is available to the local runtime.' : configured ? 'This model is configured as the managed default.' : 'Open the load dialog to choose runtime options.';
+    const stateText = live ? 'Loaded · parameters locked' : loading ? 'Loading · parameters locked' : 'Ready to load';
+    const detail = live ? 'This instance is resident. Its runtime parameters are fixed; eject it before editing load settings.' : loading ? 'This model is still starting. Wait for it to become ready or cancel it before editing load settings.' : configured ? 'This model is the configured default and can be loaded alongside other models.' : 'Open the load dialog to choose runtime options; loaded models stay resident.';
+    const actions = (live || loading ? '' : '<button type="button" class="mi-primary" data-mi-act="load">' + icon('sliders', 'sm') + '<span>Load Settings</span></button>') +
+      (mode === 'server' && live && AS.engine && AS.engine.managed ? '<button type="button" class="mi-secondary danger" data-mi-act="unload">Unload</button>' : '');
     return '<div class="mi-pane" role="tabpanel" id="' + MP.id(scope, 'Pane', 'load') + '" aria-labelledby="' + MP.id(scope, 'Tab', 'load') + '">' +
-      '<section class="mi-section"><h3>' + icon('download', 'sm') + '<span>Load Model</span></h3>' +
-        '<div class="mi-state-card' + (loaded ? ' is-loaded' : '') + '"><span class="mi-state-ico">' + icon(loaded ? 'check' : 'cpu', 'sm') + '</span><div><strong>' + stateText + '</strong><p>' + detail + '</p></div></div>' +
+      '<section class="mi-section"><h3>' + icon('download', 'sm') + '<span>' + (live || loading ? 'Runtime' : 'Load Model') + '</span></h3>' +
+        '<div class="mi-state-card' + (live ? ' is-loaded' : '') + '"><span class="mi-state-ico">' + icon(live ? 'check' : loading ? 'refresh' : 'cpu', 'sm') + '</span><div><strong>' + stateText + '</strong><p>' + detail + '</p></div></div>' +
         '<dl class="mi-facts mi-load-facts"><div class="mi-fact"><dt>Format</dt><dd><span class="mi-value" title="' + esc(formatOf(m)) + '">' + esc(formatOf(m)) + '</span></dd></div><div class="mi-fact"><dt>Quantization</dt><dd><span class="mi-value" title="' + esc(String(m.quantization || '—')) + '">' + esc(String(m.quantization || '—')) + '</span></dd></div><div class="mi-fact"><dt>Size on disk</dt><dd><span class="mi-value">' + esc(formatBytes(m.size_bytes != null ? m.size_bytes : m.size)) + '</span></dd></div></dl>' +
-        '<div class="mi-pane-actions"><button type="button" class="mi-primary" data-mi-act="load">' + icon('sliders', 'sm') + '<span>Load Settings</span></button>' +
-          (mode === 'server' && loaded && AS.engine && AS.engine.managed ? '<button type="button" class="mi-secondary danger" data-mi-act="unload">Unload</button>' : '') +
-        '</div>' +
+        (actions ? '<div class="mi-pane-actions">' + actions + '</div>' : '') +
       '</section></div>';
   }
 
@@ -180,9 +216,9 @@
     const s = useState(m);
     let statusTitle = 'Chat is unavailable';
     let statusDetail = 'This model type does not accept chat messages.';
-    if (s.llm && !s.configured) { statusTitle = 'Configuration required'; statusDetail = 'Configure this model as the managed local model before starting a chat.'; }
-    else if (s.llm && !s.canUse && !s.ready) { statusTitle = 'Not loaded'; statusDetail = 'Load this configured model first, then use it in a new conversation with your saved parameters.'; }
-    else if (s.llm && !s.canUse) { statusTitle = 'Not served by this engine'; statusDetail = 'The running engine is not serving this local model. Load it with a managed engine configured for this directory first.'; }
+    if (s.llm && !s.canUse && !s.ready) { statusTitle = 'Not loaded'; statusDetail = 'Load this model first, then use it in a new conversation with your saved parameters.'; }
+    else if (s.llm && MP.isLoading(m)) { statusTitle = 'Loading · parameters locked'; statusDetail = 'Wait for this instance to become ready or cancel loading before changing its runtime options.'; }
+    else if (s.llm && !s.canUse && !MP.isLive(m)) { statusTitle = 'Not loaded'; statusDetail = 'Open Load Settings to start a managed engine instance for this model. Other loaded models stay available.'; }
     else if (s.canUse) { statusTitle = 'Ready for conversation'; statusDetail = 'Open this model in a new conversation with your saved parameters.'; }
     return '<div class="mi-pane" role="tabpanel" id="' + MP.id(scope, 'Pane', 'inference') + '" aria-labelledby="' + MP.id(scope, 'Tab', 'inference') + '">' +
       '<section class="mi-section"><h3>' + icon('zap', 'sm') + '<span>Inference</span></h3>' +

@@ -20,6 +20,43 @@
   }
   ensureSymbol('i-panel-right', '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>');
 
+  /* ---------- shared fixed sidebar footer ---------- */
+  function paintSidebarStats() {
+    const footer = document.getElementById('shellSideFooter'); if (!footer) return;
+    const showResources = !(state.prefs && state.prefs.showResourceWidget === false);
+    const pills = footer.querySelectorAll('.mem-pill');
+    pills.forEach(function (pill) { pill.style.display = showResources ? '' : 'none'; });
+    const mem = $('#refMemPill span'), cpu = $('#refCpuPill span');
+    if (!mem || !cpu) return;
+    const sys = AS.settings && AS.settings.sys;
+    if (!sys) { mem.textContent = '0 GB'; cpu.textContent = '0.0%'; return; }
+    const used = Math.max(0, (sys.memory_total || 0) - (sys.memory_available || 0));
+    mem.textContent = AS.bytes(used);
+    cpu.textContent = (sys.cpu_usage != null ? Math.round(sys.cpu_usage) : 0) + '%';
+    const mp = $('#refMemPill'); if (mp) mp.title = '已用内存 ' + AS.bytes(used) + ' / ' + AS.bytes(sys.memory_total || 0);
+    const cp = $('#refCpuPill'); if (cp) cp.title = (sys.cpu_name || 'CPU') + ' · ' + (sys.cores || '?') + ' 核心';
+  }
+  AS.paintSidebarStats = paintSidebarStats;
+  function ensureSidebarFooter(sb) {
+    let footer = sb.querySelector(':scope > #shellSideFooter');
+    if (!footer) {
+      footer = document.createElement('footer');
+      footer.id = 'shellSideFooter';
+      footer.className = 'ref-side-foot';
+      footer.setAttribute('aria-label', '应用设置与资源状态');
+      footer.innerHTML = '<div class="ref-side-stats">' +
+        '<button class="icon-btn" id="sideSettings" title="App Settings" aria-label="应用设置">' + icon('settings', 'sm') + '</button>' +
+        '<span class="mem-pill" id="refMemPill" title="已用内存">' + icon('drive', 'sm') + '<span>0 GB</span></span>' +
+        '<span class="mem-pill" id="refCpuPill" title="CPU 占用">' + icon('cpu', 'sm') + '<span>0.0%</span></span>' +
+        '</div>';
+      sb.appendChild(footer);
+      const settings = footer.querySelector('#sideSettings');
+      if (settings) settings.onclick = function () { if (typeof AS.openSettings === 'function') AS.openSettings('general'); };
+    }
+    paintSidebarStats();
+    return footer;
+  }
+
   /* ---------- one persistent sidebar surface for Chat / Server / Library ---------- */
   const SIDEBAR_LABELS = { chat: '聊天列表', server: '服务导航', library: '模型库导航' };
   let sidebarPainted = false, sidebarMotionTimer = 0;
@@ -40,6 +77,7 @@
       sb.setAttribute('aria-label', SIDEBAR_LABELS[owner] || '侧栏');
     }
     pane.innerHTML = html;
+    ensureSidebarFooter(sb);
     if (changed && sidebarPainted) {
       void pane.offsetWidth;
       pane.classList.add('is-switching');
@@ -81,7 +119,7 @@
     const spacer = bar.querySelector('.toolbar-spacer');
     bar.insertBefore(center, spacer || null);
     const right = document.createElement('div'); right.className = 'toolbar-right';
-    ['topUpdateBtn', 'discoverBtn', 'downloadsBtn', 'topSettingsBtn', 'rightSidebarToggle'].forEach(id => { const el = document.getElementById(id); if (el) right.appendChild(el); });
+    ['topUpdateBtn', 'discoverBtn', 'downloadsBtn', 'rightSidebarToggle'].forEach(id => { const el = document.getElementById(id); if (el) right.appendChild(el); });
     bar.appendChild(right);
     if (spacer) spacer.remove();
   }
@@ -152,7 +190,7 @@
   function bindRightSidebarToggle() {
     const btn = document.getElementById('rightSidebarToggle');
     if (!btn) return;
-    btn.innerHTML = icon('panel-right');
+    btn.innerHTML = icon('sidebar');
     btn.onclick = function () { if (typeof AS.toggleRightSidebar === 'function') AS.toggleRightSidebar(); syncRightSidebarToggle(); };
     const main = document.getElementById('main');
     if (main) new MutationObserver(syncRightSidebarToggle).observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
@@ -325,6 +363,9 @@
     try {
       const cfg = await AS.api('/api/update/config');
       if (AS.settings) { AS.settings.update = cfg; AS.settings.runtime = cfg; AS.settings.runtimeError = ''; }
+      if (AS.settings && AS.settings.page === 'general' && document.getElementById('settingsBody') && typeof AS.paintSettings === 'function') {
+        try { AS.paintSettings(false); } catch (err) { console.error('Aila Studio update settings refresh failed:', err); }
+      }
     } catch (e) { if (AS.settings) AS.settings.runtimeError = e.message; }
     renderUpdatePopover(); refreshUpdatePill();
   }
@@ -404,6 +445,7 @@
     bindRightSidebarToggle();
     observeRightDockToggle();
     bindUpdate();
+    if (AS.settings && AS.settings.update == null) loadUpdateConfig();
     observeView();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 0));

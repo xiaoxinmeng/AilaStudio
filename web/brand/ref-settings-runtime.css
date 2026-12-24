@@ -1,0 +1,204 @@
+/* Aila Studio · Settings → Runtime manager
+   Matches the runtime-selection layout: pick the active runtime, set the update
+   channel, then search and manage engine versions. Scoped to .rtui-page and
+   its own body-level dialogs. */
+.ssys-page.rtui-page {
+  --rt-accent: #2563eb; --rt-accent-2: #1d4ed8;
+  --rt-ok: #0b7a4b; --rt-ok-soft: rgba(11,122,75,.09);
+  --rt-danger: #c81e36; --rt-danger-soft: rgba(200,30,54,.075);
+  --rt-warn: #a85a08;
+  padding: 2px 2px 30px; font-size: 13px; line-height: 1.5; text-align: left;
+}
+html[data-theme="dark"] .ssys-page.rtui-page { --rt-ok: #62dca8; --rt-ok-soft: rgba(98,220,168,.11); --rt-danger: #ff98a1; --rt-danger-soft: rgba(255,109,125,.12); --rt-warn: #f0b35b; }
+.rtui-page .icon { flex: 0 0 auto; }
+.rtui-title { margin: 2px 0 18px; color: var(--rt-title); font-size: 19px; font-weight: 650; line-height: 1.3; letter-spacing: -.35px; }
+.rtui-section { margin: 0 0 23px; min-width: 0; }
+.rtui-heading { margin: 0 0 10px; color: var(--rt-text); font-size: 13.5px; font-weight: 650; line-height: 1.45; letter-spacing: -.12px; }
+
+/* runtime selection tray */
+.rtui-panel { border: 1px solid var(--rt-line); border-radius: 14px; background: var(--rt-tray); padding: 0 14px; }
+.rtui-panel-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 53px; padding: 9px 0; }
+.rtui-panel-row + .rtui-panel-row { border-top: 1px solid var(--rt-line); }
+.rtui-label { color: var(--rt-text); font-size: 13px; font-weight: 500; line-height: 1.45; }
+.rtui-label-group { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.rtui-help-inline { color: var(--rt-muted); font-size: 10.7px; line-height: 1.5; max-width: 380px; }
+
+/* native selects, styled like the reference compact controls */
+.rtui-select { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.rtui-select select { appearance: none; -webkit-appearance: none; width: 100%; height: 34px; margin: 0; padding: 0 32px 0 12px; border: 1px solid var(--rt-border); border-radius: 9px; background: var(--rt-input); color: var(--rt-text); font: inherit; font-size: 12.1px; font-weight: 500; line-height: 1.2; cursor: pointer; box-shadow: 0 1px 2px rgba(20,20,35,.035); text-overflow: ellipsis; }
+.rtui-select select:hover { border-color: color-mix(in srgb, var(--rt-muted) 46%, transparent); }
+.rtui-select select:focus-visible { outline: 2px solid color-mix(in srgb, var(--rt-accent) 65%, transparent); outline-offset: 2px; }
+.rtui-select > .icon { position: absolute; right: 10px; width: 12px; height: 12px; color: var(--rt-muted); pointer-events: none; }
+.rtui-format-group { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.rtui-format-select { flex: 0 0 auto; }
+.rtui-format-select select { min-width: 88px; height: 35px; }
+.rtui-engine-select { flex: 0 1 264px; min-width: 204px; }
+.rtui-engine-select select { height: 35px; }
+.rtui-channel-select { flex: 0 0 auto; }
+.rtui-channel-select select { min-width: 96px; font-size: 12px; }
+
+/* switch */
+.rtui-switch { position: relative; flex: 0 0 auto; width: 40px; height: 23px; padding: 0; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--rt-muted) 32%, var(--rt-input)); box-shadow: inset 0 0 0 1px rgba(20,20,35,.035); transition: background-color .16s ease; }
+.rtui-switch > span { position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(15,15,25,.23); transition: transform .16s ease; }
+.rtui-switch.is-on { background: var(--rt-accent); }
+.rtui-switch.is-on > span { transform: translateX(17px); }
+.rtui-switch:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 2px; }
+
+/* contextual notices */
+.rtui-nudge, .rtui-inline-alert { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 9px; padding: 8px 11px; border: 1px solid color-mix(in srgb, var(--rt-accent) 17%, var(--rt-line)); border-radius: 10px; background: color-mix(in srgb, var(--rt-accent) 4%, var(--rt-bg)); color: var(--rt-text); font-size: 11.3px; line-height: 1.55; }
+.rtui-nudge > .icon, .rtui-inline-alert > .icon { color: var(--rt-accent); width: 14px; height: 14px; }
+.rtui-nudge > span, .rtui-inline-alert > span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.rtui-inline-alert { border-color: color-mix(in srgb, var(--rt-danger) 20%, var(--rt-line)); background: var(--rt-danger-soft); color: var(--rt-danger); }
+.rtui-inline-alert > .icon { color: currentColor; }
+
+/* update channel line */
+.rtui-channel { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.rtui-channel .rtui-heading { margin: 0; }
+.rtui-channel-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+
+/* buttons */
+.rtui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 13px; border: 1px solid var(--rt-border); border-radius: 9px; background: var(--rt-input); color: var(--rt-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; box-shadow: 0 1px 2px rgba(20,20,35,.04); transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.rtui-btn:hover { border-color: color-mix(in srgb, var(--rt-muted) 46%, transparent); color: var(--rt-title); }
+.rtui-btn.primary { border-color: var(--rt-accent); background: var(--rt-accent); color: #fff; }
+.rtui-btn.primary:hover { border-color: var(--rt-accent-2); background: var(--rt-accent-2); color: #fff; }
+.rtui-btn.primary.sm { color: #fff; }
+.rtui-btn.sm { height: 30px; padding: 0 13px; border-radius: 8px; font-size: 12px; }
+.rtui-btn .icon { width: 13px; height: 13px; }
+.rtui-btn:disabled { opacity: .58; cursor: default; }
+.rtui-btn:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 2px; }
+
+/* catalog tools */
+.rtui-tools { display: grid; grid-template-columns: minmax(140px, 1fr) auto auto; align-items: center; gap: 8px; margin: 0 0 10px; }
+.rtui-search { position: relative; min-width: 0; }
+.rtui-search > .icon { position: absolute; left: 10px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); color: var(--rt-muted); pointer-events: none; }
+.rtui-search input { width: 100%; height: 36px; margin: 0; padding: 0 12px 0 32px; border: 1px solid var(--rt-border); border-radius: 9px; background: var(--rt-input); color: var(--rt-text); font: inherit; font-size: 12.4px; line-height: 1.3; box-shadow: 0 1px 2px rgba(20,20,35,.03); }
+.rtui-search input::placeholder { color: var(--rt-muted); opacity: .86; }
+.rtui-search input:hover { border-color: color-mix(in srgb, var(--rt-muted) 40%, var(--rt-line)); }
+.rtui-search input:focus-visible { outline: 2px solid color-mix(in srgb, var(--rt-accent) 65%, transparent); outline-offset: 1px; border-color: color-mix(in srgb, var(--rt-accent) 45%, var(--rt-border)); }
+.rtui-filter { min-width: 111px; }
+.rtui-filter select { height: 36px; color: var(--rt-text); }
+
+/* engine list */
+.rtui-list { display: flex; flex-direction: column; gap: 8px; }
+.rtui-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 12px 11px 11px 12px; border: 1px solid var(--rt-line); border-radius: 11px; background: var(--rt-bg); transition: background-color .14s ease, border-color .14s ease; }
+.rtui-row:hover { border-color: color-mix(in srgb, var(--rt-muted) 30%, var(--rt-line)); }
+.rtui-row.is-active { border-color: color-mix(in srgb, var(--rt-accent) 23%, var(--rt-line)); background: color-mix(in srgb, var(--rt-accent) 2.4%, var(--rt-bg)); }
+.rtui-row.is-incompatible { background: color-mix(in srgb, var(--rt-muted) 2%, var(--rt-bg)); }
+.rtui-row-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 26px; height: 27px; margin-top: -1px; color: var(--rt-text); }
+.rtui-row-icon .icon { width: 18px; height: 18px; }
+.rtui-row.is-active .rtui-row-icon { color: var(--rt-accent); }
+.rtui-row.is-incompatible .rtui-row-icon { color: var(--rt-muted); }
+.rtui-row-main { flex: 1 1 250px; min-width: 0; }
+.rtui-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 24px; color: var(--rt-title); }
+.rtui-name { color: var(--rt-title); font-size: 13.3px; font-weight: 650; line-height: 1.45; letter-spacing: -.08px; overflow-wrap: anywhere; }
+.rtui-ver { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--rt-line); border-radius: 6px; background: var(--rt-tray); color: var(--rt-muted); font-size: 10.4px; font-weight: 550; line-height: 1; white-space: nowrap; }
+.rtui-pill { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--rt-tray); color: var(--rt-muted); font-size: 10.2px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.rtui-pill .icon { width: 11px; height: 11px; }
+.rtui-pill.accent { background: color-mix(in srgb, var(--rt-accent) 9%, transparent); color: var(--rt-accent); }
+.rtui-pill.ok { background: var(--rt-ok-soft); color: var(--rt-ok); }
+.rtui-state { display: inline-flex; align-items: center; gap: 5px; color: var(--rt-muted); font-size: 10.8px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.rtui-state i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--rt-muted); }
+.rtui-state.ok { color: var(--rt-ok); } .rtui-state.ok i { background: var(--rt-ok); }
+.rtui-state.warn { color: var(--rt-warn); } .rtui-state.warn i { background: var(--rt-warn); }
+.rtui-state.bad { color: var(--rt-danger); } .rtui-state.bad i { background: var(--rt-danger); }
+.rtui-row-sub { margin-top: 1px; color: var(--rt-muted); font-size: 11.25px; line-height: 1.55; }
+.rtui-notes { display: inline-flex; align-items: center; gap: 1px; height: 22px; margin: 4px 0 -2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--rt-text); font: inherit; font-size: 11.1px; font-weight: 550; line-height: 1.4; text-align: left; }
+.rtui-notes:hover { color: var(--rt-accent); text-decoration: underline; text-underline-offset: 2px; }
+.rtui-notes .icon { width: 12px; height: 12px; opacity: .8; }
+.rtui-row-error { display: flex; align-items: flex-start; gap: 5px; margin-top: 5px; padding: 5px 8px; border-radius: 6px; background: var(--rt-danger-soft); color: var(--rt-danger); font-size: 10.8px; line-height: 1.5; overflow-wrap: anywhere; }
+.rtui-row-error .icon { width: 12px; height: 12px; margin-top: 2px; }
+.rtui-row-tail { display: flex; align-items: flex-start; gap: 3px; flex: 0 0 auto; margin-left: auto; padding-top: 0; }
+.rtui-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 30px; }
+.rtui-current-ok { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 5px 0 3px; color: var(--rt-ok); font-size: 11.8px; font-weight: 600; white-space: nowrap; }
+.rtui-current-ok .icon { width: 14px; height: 14px; stroke-width: 2.3; }
+.rtui-incompatible { display: inline-flex; align-items: center; gap: 4px; max-width: 140px; color: var(--rt-danger); font-size: 11.2px; font-weight: 550; line-height: 1.35; }
+.rtui-incompatible .icon { width: 13px; height: 13px; }
+.rtui-kebab { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--rt-muted); }
+.rtui-kebab:hover { background: var(--rt-hover); color: var(--rt-title); }
+.rtui-kebab .icon { width: 17px; height: 17px; }
+.rtui-kebab:focus-visible, .rtui-notes:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 1px; }
+
+/* inline progress */
+.rtui-job { display: flex; flex-direction: column; gap: 5px; width: 184px; padding-top: 1px; }
+.rtui-job-top { display: flex; align-items: baseline; justify-content: space-between; gap: 7px; color: var(--rt-muted); font-size: 10.3px; line-height: 1.35; white-space: nowrap; }
+.rtui-job-top span:first-child { color: var(--rt-text); font-weight: 550; }
+.rtui-job-top span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.rtui-progress { width: 100%; height: 4px; overflow: hidden; border-radius: 999px; background: var(--rt-line); }
+.rtui-progress > i { display: block; height: 100%; border-radius: inherit; background: var(--rt-accent); transition: width .26s ease; }
+.rtui-cancel { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 26px; height: 28px; margin-top: -3px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--rt-muted); }
+.rtui-cancel:hover { background: var(--rt-danger-soft); color: var(--rt-danger); }
+.rtui-cancel:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 1px; }
+.rtui-cancel .icon { width: 13px; height: 13px; }
+
+/* empty / loading / footer */
+.rtui-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 31px 18px 28px; border: 1px dashed var(--rt-border); border-radius: 14px; background: color-mix(in srgb, var(--rt-tray) 45%, var(--rt-bg)); color: var(--rt-muted); text-align: center; }
+.rtui-empty > .icon { width: 32px; height: 32px; margin-bottom: 4px; color: var(--rt-muted); opacity: .8; }
+.rtui-empty > strong { color: var(--rt-text); font-size: 13px; font-weight: 650; }
+.rtui-empty > span { max-width: 420px; font-size: 11.4px; line-height: 1.6; }
+.rtui-empty > .rtui-btn { margin-top: 9px; }
+.rtui-empty.rtui-error > .icon { color: var(--rt-danger); opacity: .9; }
+.rtui-loading { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 112px; border: 1px solid var(--rt-line); border-radius: 14px; background: var(--rt-tray); color: var(--rt-muted); }
+.rtui-loading > .icon { width: 20px; height: 20px; color: var(--rt-accent); }
+.rtui-loading strong { display: block; color: var(--rt-text); font-size: 12.5px; font-weight: 600; }
+.rtui-loading span { display: block; margin-top: 1px; font-size: 11px; }
+.rtui-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px 14px; margin-top: 16px; padding: 11px 2px 0; border-top: 1px solid var(--rt-line); color: var(--rt-muted); font-size: 10.6px; line-height: 1.5; }
+.rtui-foot a { display: inline-flex; align-items: center; gap: 3px; color: var(--rt-muted); text-decoration: none; }
+.rtui-foot a:hover { color: var(--rt-accent); text-decoration: underline; text-underline-offset: 2px; }
+.rtui-foot a .icon { width: 11px; height: 11px; }
+
+/* modal surfaces use the same light palette as the settings shell */
+.rtui-overlay { --rt-bg: #fff; --rt-tray: #f7f7f8; --rt-input: #fff; --rt-line: #ececee; --rt-border: #dcdce1; --rt-title: #17171c; --rt-text: #1e1e24; --rt-muted: #77777f; --rt-hover: #ececef; --rt-accent: #2563eb; --rt-accent-2: #1d4ed8; --rt-ok: #0b7a4b; --rt-ok-soft: rgba(11,122,75,.09); --rt-danger: #c81e36; --rt-danger-soft: rgba(200,30,54,.075); position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; background: rgba(16,16,24,.36); color: var(--rt-text); font-family: inherit; font-size: 13px; line-height: 1.5; animation: rtui-fade .13s ease-out; }
+html[data-theme="dark"] .rtui-overlay { --rt-bg: #1c1c22; --rt-tray: #24242b; --rt-input: #232329; --rt-line: #303038; --rt-border: #3a3a44; --rt-title: #f2f2f6; --rt-text: #e8e8ee; --rt-muted: #9696a1; --rt-hover: #2b2b33; --rt-accent: #3b74ff; --rt-accent-2: #2f66ea; --rt-ok: #62dca8; --rt-ok-soft: rgba(98,220,168,.11); --rt-danger: #ff98a1; --rt-danger-soft: rgba(255,109,125,.12); background: rgba(0,0,0,.55); }
+.rtui-overlay *, .rtui-overlay *:before, .rtui-overlay *:after { box-sizing: border-box; }
+.rtui-overlay button { cursor: pointer; font-family: inherit; }
+.rtui-dialog { width: min(560px, 100%); max-height: calc(100vh - 36px); overflow: auto; border: 1px solid var(--rt-line); border-radius: 15px; background: var(--rt-bg); color: var(--rt-text); box-shadow: 0 22px 64px rgba(10,12,24,.26), 0 2px 8px rgba(10,12,24,.08); animation: rtui-rise .16s ease-out; }
+.rtui-notes-dialog { width: min(620px, 100%); }
+.rtui-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 10px; }
+.rtui-dialog-head h3 { margin: 0; color: var(--rt-title); font-size: 16px; font-weight: 650; line-height: 1.45; letter-spacing: -.18px; }
+.rtui-dialog-sub { display: block; margin-top: 3px; color: var(--rt-muted); font-size: 11px; line-height: 1.55; }
+.rtui-dialog-body { padding: 5px 20px 17px; }
+.rtui-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 13px 20px 15px; border-top: 1px solid var(--rt-line); background: color-mix(in srgb, var(--rt-tray) 46%, var(--rt-bg)); }
+.rtui-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 29px; height: 29px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--rt-muted); }
+.rtui-icon-btn:hover { background: var(--rt-hover); color: var(--rt-title); }
+.rtui-icon-btn:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 1px; }
+.rtui-icon-btn .icon { width: 15px; height: 15px; }
+.rtui-field { display: flex; flex-direction: column; gap: 5px; margin-top: 11px; }
+.rtui-field label { color: var(--rt-text); font-size: 12px; font-weight: 600; line-height: 1.45; }
+.rtui-field label i { color: var(--rt-danger); font-style: normal; }
+.rtui-field input { width: 100%; height: 37px; margin: 0; padding: 0 11px; border: 1px solid var(--rt-border); border-radius: 8px; background: var(--rt-input); color: var(--rt-text); font: inherit; font-size: 12px; line-height: 1.4; }
+.rtui-field input:hover { border-color: color-mix(in srgb, var(--rt-muted) 42%, transparent); }
+.rtui-field input:focus-visible { outline: 2px solid color-mix(in srgb, var(--rt-accent) 55%, transparent); outline-offset: 1px; border-color: var(--rt-accent); }
+.rtui-field-help { color: var(--rt-muted); font-size: 10.7px; line-height: 1.55; }
+.rtui-field-port { max-width: 176px; }
+.rtui-form-error { margin-top: 12px; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--rt-danger) 22%, transparent); border-radius: 8px; background: var(--rt-danger-soft); color: var(--rt-danger); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.rtui-form-error[hidden] { display: none; }
+.rtui-notes-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.rtui-notes-date { color: var(--rt-muted); font-size: 11px; }
+.rtui-notes-body { max-height: 48vh; overflow: auto; padding: 14px 15px; border: 1px solid var(--rt-line); border-radius: 10px; background: var(--rt-tray); color: var(--rt-text); font-size: 12.5px; line-height: 1.78; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rtui-dialog-links { display: flex; justify-content: flex-end; margin-top: 10px; }
+.rtui-dialog-links a { display: inline-flex; align-items: center; gap: 4px; color: var(--rt-accent); font-size: 11.8px; font-weight: 550; text-decoration: none; }
+.rtui-dialog-links a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.rtui-dialog-links .icon { width: 13px; height: 13px; }
+.rtui-overlay .rtui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 13px; border: 1px solid var(--rt-border); border-radius: 9px; background: var(--rt-input); color: var(--rt-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.rtui-overlay .rtui-btn:hover { border-color: color-mix(in srgb, var(--rt-muted) 46%, transparent); }
+.rtui-overlay .rtui-btn.primary { border-color: var(--rt-accent); background: var(--rt-accent); color: #fff; }
+.rtui-overlay .rtui-btn.primary:hover { border-color: var(--rt-accent-2); background: var(--rt-accent-2); }
+.rtui-overlay .rtui-btn:disabled { opacity: .6; cursor: default; }
+.rtui-overlay .rtui-btn:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: 2px; }
+@keyframes rtui-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rtui-rise { from { opacity: 0; transform: translateY(5px) scale(.992); } to { opacity: 1; transform: none; } }
+
+@container rtpage (max-width: 540px) {
+  .ssys-runtime-ref .rtui-tools { grid-template-columns: 1fr 1fr; }
+  .ssys-runtime-ref .rtui-search { grid-column: 1 / -1; }
+  .ssys-runtime-ref .rtui-filter { width: 100%; }
+  .ssys-runtime-ref .rtui-panel-row { align-items: flex-start; gap: 12px; }
+  .ssys-runtime-ref .rtui-engine-select { flex: 1 1 200px; min-width: 0; }
+  .ssys-runtime-ref .rtui-row { flex-wrap: wrap; }
+  .ssys-runtime-ref .rtui-row-main { flex: 1 1 calc(100% - 38px); }
+  .ssys-runtime-ref .rtui-row-tail { width: 100%; padding-left: 36px; justify-content: flex-end; }
+  .ssys-runtime-ref .rtui-row-actions { flex: 1 1 auto; justify-content: flex-start; }
+  .ssys-runtime-ref .rtui-job { flex: 1 1 auto; width: auto; max-width: 220px; }
+}
+@media (max-width: 460px) { .rtui-overlay { padding: 10px; } .rtui-dialog-head, .rtui-dialog-body { padding-left: 15px; padding-right: 15px; } .rtui-dialog-foot { padding-left: 15px; padding-right: 15px; } }
+@media (prefers-reduced-motion: reduce) { .rtui-overlay, .rtui-dialog { animation-duration: .01ms; } .rtui-progress > i, .rtui-switch, .rtui-switch > span { transition-duration: .01ms; } }

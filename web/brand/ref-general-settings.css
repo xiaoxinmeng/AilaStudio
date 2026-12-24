@@ -1,0 +1,57 @@
+/* Aila Studio · General settings extension: Models Directory, App Info, brand footer */
+/* Keep the reference's airy vertical rhythm on General without changing other settings pages. */
+.ref-set-apppage[data-page="general"] .ref-set-group{margin-bottom:19px}
+.ref-set-apppage[data-page="general"] .ref-set-grouptitle{margin:20px 0 11px}
+.ref-set-apppage[data-page="general"] .ref-set-row{min-height:44px;padding:11px 14px}
+.ref-set-apppage .rg-models-section{margin-bottom:17px}
+.rg-models-card{display:flex;align-items:center;gap:16px;min-height:53px;padding:9px 10px 9px 14px;overflow:visible}
+.rg-models-desc{flex:0 1 194px;min-width:0;font-size:12.2px;line-height:1.4;color:var(--rs-text)}
+.rg-models-path{flex:1;min-width:0;height:34px;display:flex;align-items:center;border:1px solid var(--rs-border);border-radius:8px;background:var(--rs-input);padding-left:11px;box-shadow:0 1px 1px rgba(15,15,25,.02)}
+.rg-path-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.7px;color:var(--rs-text)}
+.rg-more-btn{align-self:stretch;flex:0 0 31px;display:flex;align-items:center;justify-content:center;border:0;border-radius:0 7px 7px 0;background:transparent;color:var(--rs-text);cursor:pointer}
+.rg-more-btn:hover:not(:disabled){background:var(--rs-hover)}
+.rg-more-btn:disabled,.rg-copy-btn:disabled{opacity:.42;cursor:default}
+.rg-more-btn:focus-visible,.rg-copy-btn:focus-visible,.rg-action-btn:focus-visible,.rg-link-btn:focus-visible,.rg-feedback-link:focus-visible{outline:2px solid #7ea9ff;outline-offset:1px}
+.rg-more-btn .icon,.rg-copy-btn .icon{width:15px;height:15px}
+.rg-appinfo-section{margin-bottom:0}
+.ref-set-apppage[data-page="general"] .rg-appinfo-card .ref-set-row{min-height:42px;padding:10px 14px}
+.rg-action-btn{height:25px;padding:0 11px;border:1px solid var(--rs-border);border-radius:7px;background:var(--rs-input);color:var(--rs-text);font:inherit;font-size:11.4px;line-height:23px;cursor:pointer;white-space:nowrap}
+.rg-action-btn:hover:not(:disabled){background:var(--rs-hover)}
+.rg-action-btn:disabled{opacity:.55;cursor:default}
+.rg-home-control{gap:5px;min-width:0;max-width:68%}
+.rg-home-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--rs-text);letter-spacing:-.1px}
+.rg-copy-btn{flex:0 0 25px;width:25px;height:25px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--rs-text);cursor:pointer}
+.rg-copy-btn:hover:not(:disabled){background:var(--rs-hover)}
+.rg-copy-btn.is-copied{color:#16803d}
+html[data-theme="dark"] .rg-copy-btn.is-copied{color:#65d98d}
+.rg-feedback-link{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:var(--rs-text);text-decoration:none;white-space:nowrap;border-radius:4px}
+.rg-feedback-link:hover{color:var(--rs-blue);text-decoration:underline}
+.rg-feedback-link span{font-size:12px;line-height:1}
+.rg-general-error{display:flex;align-items:flex-start;gap:9px;margin:7px 4px 0;color:#b42318;font-size:11px;line-height:1.5}
+html[data-theme="dark"] .rg-general-error{color:#ffb4a8}
+.rg-link-btn{flex-shrink:0;border:0;background:transparent;padding:0;color:var(--rs-blue);font:inherit;cursor:pointer;text-decoration:underline}
+.rg-footer{display:flex;align-items:center;justify-content:center;gap:7px;margin:25px auto 5px;color:#898993;font-size:10.5px;line-height:1.4;letter-spacing:.05px;text-align:center}
+html[data-theme="dark"] .rg-footer{color:#92929f}
+.rg-footer img{display:block;flex:0 0 auto;opacity:.9}
+/* Layered inside the settings frame: the General page must stay mounted behind the editor. */
+#modalRoot .modal.ref-settings-modal{position:relative}
+#modalRoot .rg-dir-layer{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:20px;border-radius:inherit;background:rgba(22,22,28,.26)}
+html[data-theme="dark"] #modalRoot .rg-dir-layer{background:rgba(0,0,0,.42)}
+#modalRoot .rg-dir-modal{width:440px;max-width:100%;max-height:100%;box-shadow:0 18px 54px rgba(15,15,25,.24)}
+#modalRoot .rg-dir-modal .modal-body{padding-top:4px;padding-bottom:6px}
+#modalRoot .rg-dir-modal .app-input{width:100%;box-sizing:border-box;height:36px}
+#modalRoot .rg-dir-modal .app-input.invalid{border-color:#d92d20;box-shadow:0 0 0 3px rgba(217,45,32,.12)}
+html[data-theme="dark"] #modalRoot .rg-dir-modal .app-input.invalid{border-color:#ff8f83}
+#modalRoot .rg-dir-modal .rg-dir-error:not([hidden]){display:block}
+.rg-dir-dialog label{display:block;font-size:11.5px;color:var(--text-2);margin:10px 0 6px}
+.rg-dir-desc{font-size:12px;line-height:1.6;color:var(--text-2);margin:0 0 4px}
+.rg-dir-dialog .app-input{width:100%;box-sizing:border-box;height:36px}
+.rg-dir-hint{font-size:10.8px;line-height:1.55;color:var(--text-3,var(--text-2));margin-top:7px}
+.rg-dir-error{font-size:11px;line-height:1.55;color:#b42318;margin-top:8px}
+html[data-theme="dark"] .rg-dir-error{color:#ffb4a8}
+@media (max-width:760px){
+  .rg-models-card{flex-wrap:wrap;gap:7px 12px}
+  .rg-models-desc{flex:1 1 100%}
+  .rg-home-control{max-width:62%}
+}
+@media (prefers-reduced-motion:reduce){.rg-more-btn,.rg-action-btn,.rg-copy-btn{transition:none}}

@@ -1,0 +1,148 @@
+/* Aila Studio · release interaction motion contract.
+   Loaded last in index.html. One short duration (--motion-fast 120ms), one curve
+   (--ease-out), and only compositor/paint properties (transform, opacity, filter,
+   color, border-color, background-color, box-shadow) so no control shifts layout.
+   Native caption buttons keep their own Windows-style feedback. Reduced motion
+   collapses press/selection transforms through --motion-press tokens while keeping
+   semantic colour feedback. */
+:root{
+  --motion-press:translateY(1px) scale(.985);
+  --motion-press-soft:scale(.992);
+  --motion-hover-filter:brightness(.96);
+  --motion-active-filter:brightness(.92);
+}
+button:not(.window-btn){
+  -webkit-tap-highlight-color:transparent;
+  transition-property:background-color,color,border-color,box-shadow,transform,opacity,filter;
+  transition-duration:var(--motion-fast);
+  transition-timing-function:var(--ease-out);
+}
+button:not(.window-btn):not(:disabled):not([aria-disabled="true"]){
+  transform:translateY(0) scale(1);
+  transform-origin:center;
+}
+button:not(.window-btn):not(:disabled):not([aria-disabled="true"]):hover{
+  filter:var(--motion-hover-filter);
+}
+button:not(.window-btn):not(:disabled):not([aria-disabled="true"]):active{
+  transform:var(--motion-press);
+  filter:var(--motion-active-filter);
+}
+/* Disabled controls never lift, sink, brighten, or gain an active shadow. */
+button:not(.window-btn):disabled,button:not(.window-btn)[aria-disabled="true"]{
+  transform:none!important;
+}
+button:not(.window-btn):disabled:hover,button:not(.window-btn):disabled:active,
+button:not(.window-btn)[aria-disabled="true"]:hover,button:not(.window-btn)[aria-disabled="true"]:active{
+  transform:none!important;filter:none!important;box-shadow:none!important;
+}
+/* Neutralise module-level :hover paint that forgot :disabled without changing the
+   resting disabled appearance of either control family. */
+.btn:disabled:hover,.btn:disabled:active{background:var(--soft)!important}
+.ref-btn:disabled:hover,.ref-btn:disabled:active{
+  background:var(--rs-input,var(--surface))!important;border-color:var(--rs-border,var(--border))!important;
+}
+/* High-specificity sidebar/dock toggles and library/settings navigation list
+   items own multi-class transitions; restate the full shared track at >= specificity. */
+#toolbar .toolbar-toggle,#toolbar .toolbar-right .right-dock-toggle,
+#toolbar .toolbar-right #rightSidebarToggle,
+.lib-info-toggle.page-dock-toggle.right-dock-toggle,
+.dev-aside-toggle.page-dock-toggle.right-dock-toggle,
+.sidebar-pane[data-owner="library"] .lib-item,
+.ref-settings-modal .ref-set-navitem,
+.ref-lib .rl-card,.ref-lib button:not(.window-btn),
+.chat-view .msg.assistant .msg-tools button.icon-btn:not(.window-btn),
+.rd-search,.rd-row,.rd-sort-item,.rg-more-btn,.rg-action-btn,.rg-copy-btn,
+.qm-row[role="option"],.qp-row[role="option"],.ui-select-option,
+.mp-select,.app-select,.ui-native-select,.ref-select,.rtui-select select,
+.mp-check,.mp-slider,input[type="checkbox"],input[type="radio"],
+.ui-select:not(.is-disabled),.switch,.ref-switch,.qm-manual-switch,.mp-switch>span{
+  transition-property:background-color,color,border-color,box-shadow,transform,opacity,filter;
+  transition-duration:var(--motion-fast);
+  transition-timing-function:var(--ease-out);
+}
+/* Consistent keyboard focus ring for native and custom interactive controls. */
+button:not(.window-btn):focus-visible,[role="button"]:focus-visible,
+[role="tab"]:focus-visible,[role="option"]:focus-visible,[role="switch"]:focus-visible,
+select:focus-visible,input:not([type="hidden"]):focus-visible,
+.rl-card[tabindex]:focus-visible,.ui-select:not(.is-disabled):focus-within>.ui-native-select{
+  outline:2px solid var(--accent-line);
+  outline-offset:1px;
+}
+/* List rows and selectable cards get a compact press without changing layout. */
+.sidebar-pane[data-owner="library"] .lib-item:not(:disabled):active,
+.ref-settings-modal .ref-set-navitem:not(:disabled):active,
+.qm-row[role="option"]:not([aria-disabled="true"]):active,
+.qp-row[role="option"]:not([aria-disabled="true"]):active,
+.ui-select-option:not([aria-disabled="true"]):active,
+.rd-row[tabindex]:active{
+  transform:var(--motion-press-soft);
+}
+.ref-lib .rl-card[tabindex]:not([aria-disabled="true"]):active{
+  transform:var(--motion-press-soft);
+}
+/* Selected cards/nav items keep their selected fill but still respond on hover. */
+.ref-lib .rl-card.selected:hover{
+  border-color:var(--accent-2);
+  box-shadow:0 0 0 1px var(--accent-fill),var(--shadow-control);
+}
+.sidebar-pane[data-owner="library"] .lib-item.active:hover,
+.ref-settings-modal .ref-set-navitem.active:hover,
+.rd-sort-item.is-active:hover,.tab.active:hover,.mp-tab.active:hover,
+.devnav-item.active:hover,.dev-ep-tab.active:hover,.mi-tab.active:hover,
+.lib-item.active:hover,.qm-manual-switch:hover,.switch:hover,.ref-switch:hover,
+.mp-switch:hover>span{
+  filter:var(--motion-hover-filter);
+}
+.qm-manual-switch:active>span,.switch:active,.ref-switch:active,.mp-switch:active>span{
+  filter:var(--motion-active-filter);
+}
+/* Custom select shells: hover paint on the visible native select, active settle
+   on both the visible select and its transparent proxy. */
+.mp-select:not(:disabled):hover,.app-select:not(:disabled):hover,
+.ui-native-select:not(:disabled):hover,.ref-select:not(:disabled):hover,
+.rtui-select select:not(:disabled):hover,
+.ui-select:not(.is-disabled):hover>.ui-native-select{
+  border-color:var(--control-border-hover);
+}
+.ui-select:not(.is-disabled):hover{filter:var(--motion-hover-filter)}
+.mp-select:not(:disabled):active,.app-select:not(:disabled):active,
+.ui-native-select:not(:disabled):active,.ref-select:not(:disabled):active{
+  filter:var(--motion-active-filter);
+}
+.ui-select:not(.is-disabled):active,
+.ui-select:has(>.ui-select-proxy:active){
+  filter:var(--motion-active-filter);
+}
+/* Checkboxes, radio switches and sliders: restrained paint + tiny thumb feedback. */
+.mp-check:not(:disabled):hover,input[type="checkbox"]:not(:disabled):hover,
+input[type="radio"]:not(:disabled):hover,.mp-check-label:hover .mp-check{
+  border-color:var(--control-border-hover);
+  filter:var(--motion-hover-filter);
+}
+.mp-check:not(:disabled):active,input[type="checkbox"]:not(:disabled):active,
+input[type="radio"]:not(:disabled):active{
+  transform:var(--motion-press-soft);
+  filter:var(--motion-active-filter);
+}
+.mp-slider::-webkit-slider-thumb,.mp-slider::-moz-range-thumb{
+  transition:background-color var(--motion-fast) var(--ease-out),transform var(--motion-fast) var(--ease-out);
+}
+.mp-slider:not(:disabled):hover{filter:var(--motion-hover-filter)}
+.mp-slider:not(:disabled):active{filter:var(--motion-active-filter);opacity:.9}
+.mp-slider:not(:disabled):hover::-webkit-slider-thumb,
+.mp-slider:not(:disabled):hover::-moz-range-thumb{background:var(--accent);transform:scale(1.08)}
+.mp-slider:not(:disabled):active::-webkit-slider-thumb,
+.mp-slider:not(:disabled):active::-moz-range-thumb{transform:scale(.96)}
+/* Link-like and transparent button feedback carried by existing modules. */
+.mp-link:not(:disabled):hover{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.mp-notes-toggle:not(:disabled):hover{background:var(--hover)}
+.ref-composer.can-send .send-btn:not(:disabled):hover{filter:brightness(.94)}
+@media (prefers-reduced-motion:reduce){
+  :root{--motion-press:none;--motion-press-soft:none}
+  button:not(.window-btn):active,.qm-row[role="option"]:active,.qp-row[role="option"]:active,
+  .ui-select-option:active,.rl-card[tabindex]:active,.lib-item:active,.ref-set-navitem:active,
+  .rd-row[tabindex]:active,.mp-check:active,input[type="checkbox"]:active,input[type="radio"]:active,
+  .mp-slider::-webkit-slider-thumb,.mp-slider::-moz-range-thumb{transform:none!important}
+  .mp-link:not(:disabled):hover{text-decoration:none}
+}

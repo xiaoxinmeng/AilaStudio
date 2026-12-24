@@ -331,9 +331,9 @@
   D.enqueue = async function (repo, file, options) {
     const opts = options || {};
     try {
-      const result = await AS.api('/api/downloads', { method: 'POST', body: { repo: repo, file: file, revision: opts.revision || 'main' } });
+      const result = await AS.api('/api/downloads', { method: 'POST', body: { repo: repo, file: file, revision: opts.revision || 'main', use_proxy: state.prefs.hfProxy === true } });
       AS.toast('已加入下载队列', 'ok');
-      D.open();
+      if (state.prefs.openDownloadsOnStart === true) D.open();
       await D.refresh();
       return result.task;
     } catch (e) {

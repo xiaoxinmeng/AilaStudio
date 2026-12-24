@@ -382,12 +382,15 @@ namespace AiliNative
         private readonly Panel _fallback;
         private readonly Label _fallbackText;
         private readonly string _token;
-        private readonly ContextMenuStrip _trayMenu;
-        private readonly ToolStripMenuItem _trayStatus;
-        private readonly ToolStripMenuItem _trayEngine;
-        private readonly ToolStripMenuItem _trayApi;
         private readonly System.Windows.Forms.Timer _trayTimer;
+        private readonly string _trayMenuPath;
         private WebView2 _web;
+        private CoreWebView2Environment _webEnvironment;
+        private Task<CoreWebView2Environment> _webEnvironmentTask;
+        private TrayFlyoutForm _trayPopup;
+        private string _trayMenuStateJson = "{}";
+        private bool _trayPopupOpening;
+        private DateTime _trayPopupClosedAt = DateTime.MinValue;
         private Process _python;
         private bool _ownsServer;
         private IntPtr _mutex = IntPtr.Zero;
@@ -395,6 +398,7 @@ namespace AiliNative
         private volatile bool _closing;
         private volatile bool _shutdownRequested;
         private bool _exitRequested;
+        private bool _restartRequested;
         private bool _shutdownRunning;
         private bool _shutdownComplete;
         private bool _trayBusy;
@@ -443,17 +447,11 @@ namespace AiliNative
             _fallback.Controls.Add(_fallbackText);
 
             Controls.Add(_splash);
-            _trayMenu = new ContextMenuStrip();
-            _trayStatus = new ToolStripMenuItem("正在启动…") { Enabled = false };
-            ToolStripMenuItem trayOpen = new ToolStripMenuItem("打开 Aila Studio", null, delegate { RestoreFromTray(); });
-            trayOpen.Font = new Font(trayOpen.Font, FontStyle.Bold);
-            ToolStripMenuItem trayLogs = new ToolStripMenuItem("打开日志文件夹", null, delegate { OpenLogs(); });
-            _trayEngine = new ToolStripMenuItem("启动引擎", null, delegate { var ignored = TrayEngineAsync(); });
-            _trayApi = new ToolStripMenuItem("本地 API：已启用", null, delegate { var ignored = TrayToggleApiAsync(); });
-            ToolStripMenuItem trayExit = new ToolStripMenuItem("退出 Aila Studio", null, delegate { RequestExit(); });
-            _trayMenu.Items.AddRange(new ToolStripItem[] { _trayStatus, new ToolStripSeparator(), trayOpen, trayLogs, new ToolStripSeparator(), _trayEngine, _trayApi, new ToolStripSeparator(), trayExit });
-            _trayMenu.Opening += delegate { var ignored = RefreshTrayStateAsync(); };
-            _tray = new NotifyIcon { Icon = brandIcon, Text = "Aila Studio", Visible = true, ContextMenuStrip = _trayMenu };
+            // Right-click opens a short-lived borderless WebView2 window styled by assets\tray-menu.html.
+            // Never attach ContextMenuStrip: the native Win32 menu is intentionally not used.
+            _trayMenuPath = _paths.Combine("assets/tray-menu.html");
+            _tray = new NotifyIcon { Icon = brandIcon, Text = "Aila Studio", Visible = true };
+            _tray.MouseUp += OnTrayMouseUp;
             _tray.DoubleClick += delegate(object s, EventArgs e) { RestoreFromTray(); };
             _trayTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             _trayTimer.Tick += delegate { var ignored = RefreshTrayStateAsync(); };
@@ -815,13 +813,41 @@ namespace AiliNative
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private Task<CoreWebView2Environment> EnsureWebEnvironmentAsync()
+        {
+            // The main studio view and the transient tray flyout share one environment/user-data folder.
+            // Cache the in-flight task so a very early tray click cannot race creation of that folder.
+            Directory.CreateDirectory(_paths.WebViewDataDir);
+            if (_webEnvironment != null) return Task.FromResult(_webEnvironment);
+            if (_webEnvironmentTask == null)
+            {
+                _webEnvironmentTask = CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, null);
+            }
+            return AwaitWebEnvironmentAsync(_webEnvironmentTask);
+        }
+
+        private async Task<CoreWebView2Environment> AwaitWebEnvironmentAsync(Task<CoreWebView2Environment> pending)
+        {
+            try
+            {
+                CoreWebView2Environment created = await pending;
+                _webEnvironment = created;
+                return created;
+            }
+            catch
+            {
+                if (Object.ReferenceEquals(_webEnvironmentTask, pending)) _webEnvironmentTask = null;
+                throw;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private async Task<bool> TryShowWebViewAsync()
         {
-            Directory.CreateDirectory(_paths.WebViewDataDir);
             WebView2 web = new WebView2();
             web.Dock = DockStyle.Fill;
             web.DefaultBackgroundColor = Color.FromArgb(241, 241, 244);
-            CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, null);
+            CoreWebView2Environment env = await EnsureWebEnvironmentAsync();
             await web.EnsureCoreWebView2Async(env);
             if (IsDisposed) { web.Dispose(); return true; }
             CoreWebView2 core = web.CoreWebView2;
@@ -1032,10 +1058,103 @@ namespace AiliNative
         private void RestoreFromTray()
         {
             if (_shutdownRunning || _shutdownComplete || IsDisposed) return;
+            CloseTrayPopup();
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+        }
+
+        private void OnTrayMouseUp(object sender, MouseEventArgs e)
+        {
+            if (e == null || e.Button != MouseButtons.Right || _shutdownRunning || _shutdownComplete || IsDisposed) return;
+            // A right-click on the tray icon while our popup is visible first deactivates/closes it.
+            // Do not immediately reopen on the MouseUp belonging to that same dismiss gesture.
+            if ((DateTime.UtcNow - _trayPopupClosedAt).TotalMilliseconds < 220) return;
+            if (_trayPopup != null && !_trayPopup.IsDisposed) { CloseTrayPopup(); return; }
+            if (_trayPopupOpening) return;
+            var ignored = OpenTrayPopupAsync();
+        }
+
+        private async Task OpenTrayPopupAsync()
+        {
+            _trayPopupOpening = true;
+            try
+            {
+                if (!File.Exists(_trayMenuPath))
+                {
+                    _log.Write("tray menu asset missing path=assets/tray-menu.html");
+                    _tray.ShowBalloonTip(2500, "Aila Studio", "托盘菜单资源缺失，详情见客户端日志。", ToolTipIcon.Warning);
+                    return;
+                }
+                Task refresh = RefreshTrayStateAsync();
+                CoreWebView2Environment env = await EnsureWebEnvironmentAsync();
+                if (_shutdownRunning || _shutdownComplete || IsDisposed || _closing) return;
+                if (_trayPopup != null && !_trayPopup.IsDisposed) return;
+                ApplyTrayState();
+                TrayFlyoutForm popup = new TrayFlyoutForm(env, _trayMenuPath, _trayMenuStateJson, OnTrayPopupAction, _log);
+                _trayPopup = popup;
+                popup.FormClosed += OnTrayPopupClosed;
+                PositionTrayPopup(popup);
+                popup.Show();
+                _log.Write("tray menu shown css=true class=TrayFlyoutForm bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
+                await refresh;
+            }
+            catch (Exception ex)
+            {
+                _log.Write("tray menu open failed " + ex.GetType().Name + ": " + ex.Message);
+                try { _tray.ShowBalloonTip(2500, "Aila Studio", "托盘菜单初始化失败，详情见客户端日志。", ToolTipIcon.Warning); } catch { }
+            }
+            finally { _trayPopupOpening = false; }
+        }
+
+        private void PositionTrayPopup(TrayFlyoutForm popup)
+        {
+            int dpi = popup.DeviceDpi;
+            float scale = dpi / 96f;
+            int width = (int)Math.Round(TrayFlyoutForm.LogicalWidth * scale);
+            int height = (int)Math.Round(TrayFlyoutForm.LogicalHeight * scale);
+            popup.Size = new Size(width, height);
+            Point cursor = Cursor.Position;
+            Rectangle work = Screen.FromPoint(cursor).WorkingArea;
+            int gap = (int)Math.Round(9 * scale);
+            int margin = (int)Math.Round(5 * scale);
+            // Prefer a flyout aligned with the tray icon's right edge and growing upward from the taskbar.
+            int x = cursor.X - width + (int)Math.Round(24 * scale);
+            int y = cursor.Y - height - gap;
+            if (y < work.Top + margin) y = cursor.Y + gap;
+            x = Math.Max(work.Left + margin, Math.Min(x, work.Right - width - margin));
+            y = Math.Max(work.Top + margin, Math.Min(y, work.Bottom - height - margin));
+            popup.Location = new Point(x, y);
+        }
+
+        private void OnTrayPopupClosed(object sender, FormClosedEventArgs e)
+        {
+            TrayFlyoutForm closed = sender as TrayFlyoutForm;
+            if (Object.ReferenceEquals(_trayPopup, closed)) _trayPopup = null;
+            _trayPopupClosedAt = DateTime.UtcNow;
+            _log.Write("tray menu closed");
+        }
+
+        private void CloseTrayPopup()
+        {
+            TrayFlyoutForm popup = _trayPopup;
+            if (popup == null || popup.IsDisposed) { _trayPopup = null; return; }
+            try { popup.Close(); } catch { }
+            _trayPopup = null;
+        }
+
+        private void OnTrayPopupAction(string action)
+        {
+            if (_shutdownRunning || _shutdownComplete || IsDisposed) return;
+            _log.Write("tray menu action=" + action);
+            CloseTrayPopup();
+            if (action == "open") RestoreFromTray();
+            else if (action == "restart") RequestRestart();
+            else if (action == "logs") OpenLogs();
+            else if (action == "engine") { var ignored = TrayEngineAsync(); }
+            else if (action == "api") { var ignored = TrayToggleApiAsync(); }
+            else if (action == "exit") RequestExit();
         }
 
         private void HideToTray()
@@ -1047,7 +1166,19 @@ namespace AiliNative
         private void RequestExit()
         {
             if (_shutdownRunning || _shutdownComplete) return;
+            _restartRequested = false;
             _exitRequested = true;
+            CloseTrayPopup();
+            Close();
+        }
+
+        private void RequestRestart()
+        {
+            if (_shutdownRunning || _shutdownComplete) return;
+            _restartRequested = true;
+            _exitRequested = true;
+            CloseTrayPopup();
+            _log.Write("restart requested from tray menu");
             Close();
         }
 
@@ -1091,13 +1222,12 @@ namespace AiliNative
 
         private void ApplyTrayState()
         {
-            if (IsDisposed || _trayStatus == null) return;
+            if (IsDisposed) return;
             string state;
-            if (_shutdownRunning) state = "正在退出…";
+            if (_shutdownRunning) state = _restartRequested ? "正在重启…" : "正在退出…";
             else if (!_bootSettled) state = "正在启动…";
             else if (_backendReady) state = _engineState == "ready" ? "服务运行中 · 模型已加载" : "服务运行中 · 引擎" + (_engineManaged ? "待加载" : "外部");
             else state = "服务未响应";
-            _trayStatus.Text = state;
             try
             {
                 string tip = "Aila Studio · " + state;
@@ -1105,14 +1235,38 @@ namespace AiliNative
             }
             catch { }
             bool canAct = _backendReady && _bootSettled && !_trayBusy && !_shutdownRunning;
-            if (!_backendReady) { _trayEngine.Text = "引擎：服务未就绪"; _trayEngine.Enabled = false; }
-            else if (!_engineManaged || (_engineState == "ready" && !_engineOwned)) { _trayEngine.Text = "引擎由外部管理"; _trayEngine.Enabled = false; }
-            else if (_engineState == "loading") { _trayEngine.Text = "模型加载中…"; _trayEngine.Enabled = false; }
-            else if (_engineState == "unmanaged") { _trayEngine.Text = "引擎端口由外部占用"; _trayEngine.Enabled = false; }
-            else if (_engineState == "ready") { _trayEngine.Text = "卸载模型"; _trayEngine.Enabled = canAct; }
-            else { _trayEngine.Text = "加载模型"; _trayEngine.Enabled = canAct; }
-            _trayApi.Text = _backendReady ? ("本地 API：" + (_apiEnabled ? "已启用" : "已停用")) : "本地 API：服务未就绪";
-            _trayApi.Enabled = canAct;
+            string statusTitle, statusDetail, statusKind;
+            if (_shutdownRunning)
+            {
+                statusTitle = _restartRequested ? "正在重启…" : "正在退出…";
+                statusDetail = _restartRequested ? "正在安全关闭，随后会自动重新打开" : "正在安全关闭服务，请稍候";
+                statusKind = "busy";
+            }
+            else if (!_bootSettled) { statusTitle = "正在启动…"; statusDetail = "正在唤醒 Aila Studio"; statusKind = "busy"; }
+            else if (!_backendReady) { statusTitle = "服务未响应"; statusDetail = "正在等待本地服务恢复"; statusKind = "warning"; }
+            else if (_trayBusy) { statusTitle = "正在处理…"; statusDetail = "正在更新运行状态，请稍候"; statusKind = "busy"; }
+            else if (_engineState == "ready") { statusTitle = "服务运行中"; statusDetail = "模型已加载，随时可以对话"; statusKind = "ready"; }
+            else if (_engineState == "loading") { statusTitle = "模型加载中"; statusDetail = "正在准备推理资源，请稍候"; statusKind = "busy"; }
+            else if (!_engineManaged) { statusTitle = "服务运行中"; statusDetail = "引擎由外部管理"; statusKind = "idle"; }
+            // A managed backend that has not started an engine in this process reports state=unmanaged/managed=true/reason=no_engine_started_by_aili. That is idle, not a port conflict.
+            else { statusTitle = "服务运行中"; statusDetail = "引擎待加载"; statusKind = "idle"; }
+            string engineLabel; bool engineEnabled; string engineTone = "";
+            if (!_backendReady) { engineLabel = "引擎：服务未就绪"; engineEnabled = false; }
+            else if (!_engineManaged || (_engineState == "ready" && !_engineOwned)) { engineLabel = "引擎由外部管理"; engineEnabled = false; }
+            else if (_engineState == "loading") { engineLabel = "模型加载中…"; engineEnabled = false; }
+            else if (_engineState == "ready") { engineLabel = "卸载模型"; engineEnabled = canAct; engineTone = "active"; }
+            else { engineLabel = "加载模型"; engineEnabled = canAct; }
+            string apiLabel = _backendReady ? ("本地 API：" + (_apiEnabled ? "已启用" : "已停用")) : "本地 API：服务未就绪";
+            bool apiOn = _backendReady && _apiEnabled;
+            bool restartEnabled = !_shutdownRunning && !_trayBusy;
+            bool exitEnabled = !_shutdownRunning;
+            string json = "{\"statusTitle\":" + JsString(statusTitle) + ",\"statusDetail\":" + JsString(statusDetail) + ",\"statusKind\":" + JsString(statusKind)
+                + ",\"engineLabel\":" + JsString(engineLabel) + ",\"engineEnabled\":" + (engineEnabled ? "true" : "false") + ",\"engineTone\":" + JsString(engineTone)
+                + ",\"apiLabel\":" + JsString(apiLabel) + ",\"apiEnabled\":" + (canAct ? "true" : "false") + ",\"apiOn\":" + (apiOn ? "true" : "false")
+                + ",\"restartEnabled\":" + (restartEnabled ? "true" : "false") + ",\"exitEnabled\":" + (exitEnabled ? "true" : "false") + "}";
+            TrayFlyoutForm popup = _trayPopup;
+            if (popup != null && !popup.IsDisposed) popup.UpdateState(json);
+            _trayMenuStateJson = json;
         }
 
         private async Task TrayEngineAsync()
@@ -1195,6 +1349,7 @@ namespace AiliNative
             _closing = true;
             _shutdownRequested = true;
             try { _trayTimer.Stop(); } catch { }
+            CloseTrayPopup();
             try { if (_web != null) { _web.Dispose(); _web = null; } } catch { }
             if (_ownsServer && _python != null)
             {
@@ -1214,6 +1369,7 @@ namespace AiliNative
             {
                 SetStatus("正在退出…");
                 try { _trayTimer.Stop(); } catch { }
+                CloseTrayPopup();
                 ApplyTrayState();
                 try { if (_web != null) { _web.Dispose(); _web = null; } } catch { }
                 if (_ownsServer && _python != null)
@@ -1243,7 +1399,27 @@ namespace AiliNative
                 CleanupTrayAndMutex();
                 _shutdownComplete = true;
                 _log.Write("launcher exit");
+                if (_restartRequested) LaunchReplacement();
                 try { if (IsHandleCreated) BeginInvoke(new Action(delegate { Close(); })); else Close(); } catch { }
+            }
+        }
+
+        private void LaunchReplacement()
+        {
+            try
+            {
+                string exePath = Assembly.GetExecutingAssembly().Location;
+                if (String.IsNullOrEmpty(exePath)) exePath = Application.ExecutablePath;
+                ProcessStartInfo psi = new ProcessStartInfo(exePath);
+                psi.WorkingDirectory = Path.GetDirectoryName(exePath);
+                psi.UseShellExecute = false;
+                Process replacement = Process.Start(psi);
+                _log.Write("restart replacement launched pid=" + (replacement == null ? "unknown" : replacement.Id.ToString()) + " exe=" + exePath);
+            }
+            catch (Exception ex)
+            {
+                _log.Write("restart replacement launch failed " + ex.GetType().Name + ": " + ex.Message);
+                try { MessageBox.Show("Aila Studio 自动重启失败，请手动重新打开应用。\r\n详情见 logs\\client.log。", "Aila Studio", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
             }
         }
 
@@ -1273,6 +1449,7 @@ namespace AiliNative
         private void CleanupTrayAndMutex()
         {
             try { _trayTimer.Stop(); _trayTimer.Dispose(); } catch { }
+            try { CloseTrayPopup(); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             if (_ownsMutex && _mutex != IntPtr.Zero) { try { NativeMethods.ReleaseMutex(_mutex); } catch { } _ownsMutex = false; }
             if (_mutex != IntPtr.Zero) { try { NativeMethods.CloseHandle(_mutex); } catch { } _mutex = IntPtr.Zero; }

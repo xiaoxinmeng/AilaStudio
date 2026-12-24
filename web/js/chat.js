@@ -208,13 +208,31 @@
     if (m.schemaWarning) parts.push('结构化校验未通过');
     return parts.length ? '<span class="msg-meta">' + esc(parts.join(' · ')) + '</span>' : '';
   }
+  // Some local reasoning models put their entire reply in reasoning_content and
+  // never emit a separate content channel. Only when a completed assistant
+  // message has no content at all, recover a clearly labelled final section.
+  // Keep the analysis as reasoning, move only the answer suffix to content.
+  const FINAL_ANSWER_MARKER = /(?:^|\r?\n)[ \t]*(?:(?<em>\*{1,2}|_{1,2})[ \t]*(?:final[ \t]+(?:answer|response|choice)|最终答案|最终回答)[ \t]*(?:\k<em>)?[ \t]*[:：][ \t]*(?:\k<em>)?|(?:final[ \t]+(?:answer|response|choice)|最终答案|最终回答)[ \t]*[:：][ \t]*)/gi;
+  function recoverAssistantReply(m) {
+    if (!m || m.role !== 'assistant' || m.streaming || m.error || m.cancelled || m.edited) return false;
+    if (String(m.content == null ? '' : m.content).trim() || !m.reasoning) return false;
+    const raw = String(m.reasoning); FINAL_ANSWER_MARKER.lastIndex = 0; let match, last = null;
+    while ((match = FINAL_ANSWER_MARKER.exec(raw))) last = match;
+    if (!last) return false;
+    const answer = raw.slice(last.index + last[0].length).trim();
+    if (!answer) return false;
+    const thought = raw.slice(0, last.index).replace(/\s+$/, '');
+    m.reasoning = thought; m.content = answer; m.recoveredFromReasoning = true;
+    return true;
+  }
+  AS.recoverAssistantReply = recoverAssistantReply;
   function messageHTML(m, c, idx) {
     if (m.role === 'user') {
       return '<div class="msg user" data-msg="' + m.id + '"><div><div class="bubble">' + esc(m.content) + (m.attachments && m.attachments.length ? '<div class="msg-attachments">' + m.attachments.map(a => '<span class="file-chip">' + icon('file', 'sm') + '<span class="name">' + esc(a.name) + '</span></span>').join('') + '</div>' : '') + '</div><div class="msg-tools"><button class="icon-btn" data-act="copy" title="复制消息">' + icon('copy') + '</button><button class="icon-btn" data-act="edit" title="编辑并重新发送">' + icon('edit3') + '</button><button class="icon-btn" data-act="delete" title="删除消息">' + icon('trash') + '</button></div></div></div>';
     }
     const reasoning = m.reasoning ? '<details class="reasoning"' + (state.prefs.reasoningDefaultOpen ? ' open' : '') + '><summary>思考过程</summary><div class="reasoning-body">' + esc(m.reasoning) + '</div></details>' : '';
     const body = state.prefs.view === 'plain' ? esc(m.content) : AS.markdown(m.content);
-    return '<div class="msg assistant' + (m.error ? ' error' : '') + (state.prefs.bubble ? ' mode-bubble' : '') + '" data-msg="' + m.id + '"><div class="avatar">' + icon(m.error ? 'alert' : 'cube') + '</div><div class="body">' + reasoning + '<div class="md">' + (m.error ? '<strong>生成失败</strong>' + (m.errorMessage ? '<div class="msg-error-detail">' + esc(m.errorMessage) + '</div>' + (m.content ? '<div class="msg-partial">' + esc(m.content) + '</div>' : '') : (m.content ? '<br>' + esc(m.content) : '')) : body) + (!m.content && m.streaming ? '<span class="stream-caret"></span>' : '') + '</div>' +
+    return '<div class="msg assistant' + (m.error ? ' error' : '') + (state.prefs.bubble ? ' mode-bubble' : '') + '" data-msg="' + m.id + '"><div class="avatar">' + icon(m.error ? 'alert' : 'cube') + '</div><div class="body">' + reasoning + '<div class="md">' + (m.error ? '<strong>生成失败</strong>' + (m.errorMessage ? '<div class="msg-error-detail">' + esc(m.errorMessage) + '</div>' + (m.content ? '<div class="msg-partial">' + esc(m.content) + '</div>' : '') : (m.content ? '<br>' + esc(m.content) : '')) : body) + (!m.content && !m.reasoning && m.streaming ? '<span class="stream-caret"></span>' : '') + '</div>' +
       (m.schemaWarning ? '<div class="p-hint bad" style="margin-top:6px">' + icon('alert', 'sm') + ' 结构化输出校验：' + esc(m.schemaWarning) + '</div>' : '') +
       '<div class="msg-tools">' + '<button class="icon-btn" data-act="branch" title="从此处分支">' + icon('branch') + '</button>' + '<button class="icon-btn" data-act="copy" title="复制">' + icon('copy') + '</button>' + '<button class="icon-btn" data-act="edit" title="编辑">' + icon('edit3') + '</button>' + '<button class="icon-btn" data-act="delete" title="删除">' + icon('trash') + '</button>' + genInfo(m) + '</div></div></div>';
   }
@@ -226,9 +244,13 @@
     const c = AS.current(), box = $('#messages'); if (!box) return;
     const list = visibleMessages(c);
     if (!c || !list.length) { box.classList.add('empty'); box.innerHTML = ''; return; }
+    let recovered = false;
+    list.forEach(m => { if (recoverAssistantReply(m)) recovered = true; });
+    if (recovered) AS.save();
     box.classList.remove('empty');
     box.innerHTML = list.map((m, i) => messageHTML(m, c, i)).join('');
     box.querySelectorAll('.msg').forEach(el => { const m = list.find(x => x.id === el.dataset.msg); if (!m) return; el.querySelectorAll('[data-act]').forEach(b => b.onclick = () => messageAction(b.dataset.act, m, c, el)); });
+    if (window.AilaRefChat && typeof window.AilaRefChat.decorateMessages === 'function') window.AilaRefChat.decorateMessages();
   }
   function findMsg(id) { const c = AS.current(); return c ? c.messages.find(m => m.id === id) : null; }
   AS.beginEditMessage = function (m, c) {
@@ -286,9 +308,9 @@
     if (act === 'branch' && !state.generating) {
       const end = c.messages.indexOf(m); if (end < 0) return;
       const copy = JSON.parse(JSON.stringify(c.messages.slice(0, end + 1)));
-      const nc = { id: AS.uid('c'), title: c.title + ' · 分支', createdAt: Date.now(), updatedAt: Date.now(), messages: copy, notes: JSON.parse(JSON.stringify(c.notes || [])) };
+      const nc = { id: AS.uid('c'), title: c.title + ' · 分支', model: AS.conversationModel ? AS.conversationModel(c) : (c.model || ''), createdAt: Date.now(), updatedAt: Date.now(), messages: copy, notes: JSON.parse(JSON.stringify(c.notes || [])) };
       copy.forEach(function (x) { x.id = AS.uid('m'); });
-      state.conversations.unshift(nc); state.currentId = nc.id; AS.touch(nc); AS.saveNow(); AS.renderSidebar(); AS.renderChat(); AS.toast('已从这里分支新聊天', 'ok');
+      state.conversations.unshift(nc); state.currentId = nc.id; if (AS.restoreConversationModel) AS.restoreConversationModel(nc); AS.touch(nc); AS.saveNow(); AS.renderSidebar(); AS.renderChat(); AS.toast('已从这里分支新聊天', 'ok');
     }
   }
   function scrollBottom(force) { const box = $('#messages'); if (!box) return; const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140; if (force || near || (state.prefs.autolatch && state.generating)) box.scrollTop = box.scrollHeight; }
@@ -346,7 +368,9 @@
     else if (p.contextOverflow === 'middle') { while (history.length > 3 && tokenTotal() > budget) { history.splice(1, 2); } }
     while (tokenTotal() > budget) { const m = history.find(x => x.role !== 'system'); if (!m) break; const contentTokens = history.reduce((n, x) => n + AS.estTokens(x.content), 0); const allow = Math.max(160, m.content.length - (contentTokens - budget) * 3); if (m.content.length <= 200) { history.splice(history.indexOf(m), 1); continue; } const head = Math.floor(allow * 0.6), tail = allow - head; m.content = m.content.slice(0, head) + '\n\n[…上下文过长，中间内容已截断…]\n\n' + m.content.slice(m.content.length - tail); break; }
     msgs.push(...history);
-    const body = { model: state.activeModel || '', messages: msgs, stream: true, temperature: Number(p.temperature), max_tokens: Math.max(1, Math.round(Number(p.max_tokens) || 512)), enable_thinking: !!p.reasoningEnabled };
+    // Streaming OpenAI-compatible backends report final token usage only when asked.
+    // Without this option llama.cpp/LM Studio finish with usage={} even though usage is available.
+    const body = { model: state.activeModel || '', messages: msgs, stream: true, stream_options: { include_usage: true }, temperature: Number(p.temperature), max_tokens: Math.max(1, Math.round(Number(p.max_tokens) || 512)), enable_thinking: !!p.reasoningEnabled };
     if (p.topPEnabled) body.top_p = Number(p.top_p);
     if (p.topKEnabled) body.top_k = Math.round(Number(p.top_k));
     if (p.repEnabled) body.repetition_penalty = Number(p.repetition_penalty);
@@ -416,6 +440,7 @@
       c.updatedAt = Date.now();
     }
 
+    if (state.activeModel && AS.rememberConversationModel) AS.rememberConversationModel(state.activeModel, c);
     let payload;
     try { payload = buildPayload(c); }
     catch (e) {
@@ -436,6 +461,7 @@
     c.messages.push(m); renderMessages();
     if (state.prefs.scrollTop) scrollAssistantTop();
     const rid = AS.uid('req'); payload.request_id = rid;
+    m.debug = { requestId: rid, startedAt: Date.now(), firstDeltaMs: null, deltaChunks: 0, reasoningChunks: 0, contentChunks: 0 };
     const ctrl = new AbortController();
     const g = { abort: ctrl, requestId: rid, convId: c.id, msgId: m.id, cancelled: false };
     state.generating = g;
@@ -446,7 +472,7 @@
       const el = document.querySelector('.msg[data-msg="' + m.id + '"]');
       if (el && !el.classList.contains('error')) {
         const md = el.querySelector('.md');
-        if (md) md.innerHTML = (state.prefs.view === 'plain' ? esc(m.content) : AS.markdown(m.content)) + (m.streaming ? '<span class="stream-caret"></span>' : '');
+        if (md) md.innerHTML = (state.prefs.view === 'plain' ? esc(m.content) : AS.markdown(m.content)) + (m.streaming && (m.content || !m.reasoning) ? '<span class="stream-caret"></span>' : '');
         if (window.AilaRefChat && typeof window.AilaRefChat.decorateMessage === 'function') window.AilaRefChat.decorateMessage(m, el);
       }
     };
@@ -462,7 +488,14 @@
           const data = line.slice(5).trim(); if (!data || data === '[DONE]') continue; let chunk; try { chunk = JSON.parse(data); } catch (_) { continue; }
           if (chunk.error) { const err = chunk.error; throw new Error(typeof err === 'string' ? err : (err.message || err.code || '生成失败')); }
           const ch = chunk.choices && chunk.choices[0];
-          if (ch && ch.delta) { if (ch.delta.content) { if (m.reasoningMs == null && m.reasoningStarted != null) m.reasoningMs = Math.max(0, performance.now() - m.reasoningStarted); m.content += ch.delta.content; } if (ch.delta.reasoning_content) { if (m.reasoningStarted == null) m.reasoningStarted = performance.now(); m.reasoning += ch.delta.reasoning_content; } schedule(); }
+          if (ch && ch.delta) {
+            const delta = ch.delta, hasContent = !!delta.content, hasReasoning = !!delta.reasoning_content;
+            if ((hasContent || hasReasoning) && m.debug.firstDeltaMs == null) m.debug.firstDeltaMs = Math.max(0, performance.now() - started);
+            if (hasContent) { m.debug.contentChunks++; if (m.reasoningMs == null && m.reasoningStarted != null) m.reasoningMs = Math.max(0, performance.now() - m.reasoningStarted); m.content += delta.content; }
+            if (hasReasoning) { m.debug.reasoningChunks++; if (m.reasoningStarted == null) m.reasoningStarted = performance.now(); m.reasoning += delta.reasoning_content; }
+            if (hasContent || hasReasoning) m.debug.deltaChunks++;
+            if (hasContent || hasReasoning) schedule();
+          }
           if (chunk.cancelled) m.cancelled = true; if (ch && ch.finish_reason) m.finish_reason = ch.finish_reason; if (chunk.usage) m.usage = chunk.usage;
         }
       }
@@ -479,6 +512,8 @@
     if (m.cancelled && !m.content) m.content = '（已停止生成）';
     if (m.reasoning && m.reasoningMs == null) m.reasoningMs = Math.max(0, performance.now() - (m.reasoningStarted != null ? m.reasoningStarted : started));
     m.streaming = false; m.elapsedMs = performance.now() - started;
+    if (m.debug) { m.debug.finishedAt = Date.now(); m.debug.elapsedMs = m.elapsedMs; }
+    recoverAssistantReply(m);
     if (state.generating === g) state.generating = null;
     if (state.params.structuredEnabled && state.params.structuredSchema.trim() && m.content && !m.error && !m.cancelled) { const errs = AS.validateJson(m.content, state.params.structuredSchema); if (errs.length) m.schemaWarning = errs.slice(0, 2).join('；'); else m.schemaWarning = ''; }
     c.updatedAt = Date.now(); persistChatNow();
@@ -648,6 +683,10 @@
         const params = sanitizeImportedPresetParams(pr.params); if (!params) continue;
         const rawName = typeof pr.name === 'string' && pr.name.trim() ? pr.name.trim() : '导入的预设';
         const preset = { id: AS.uid('p'), name: AS.truncate(rawName, 60), params: params };
+        if (state.prefs.presetLoadConfigs === true && AS.PresetLoadConfig) {
+          const config = AS.PresetLoadConfig.sanitize(pr.loadConfig);
+          if (config) preset.loadConfig = config;
+        }
         state.presets.push(preset); added.push(preset);
       }
       if (!added.length) throw new Error('文件中没有有效的预设参数');

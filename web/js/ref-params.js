@@ -66,6 +66,7 @@
   const fmt = (v) => (typeof v === 'number' && !Number.isInteger(v)) ? String(+v.toFixed(4)) : String(v);
   const isMod = (k) => !AS.eq(p()[k], AS.DEFAULT_PARAMS[k]);
   const currentPreset = () => AS.activePreset ? AS.activePreset() : (state.presets.find(x => x.id === state.activePresetId) || null);
+  const loadConfigEnabled = () => state.prefs.presetLoadConfigs === true && !!AS.PresetLoadConfig;
   const dirty = () => AS.isDirty ? !!AS.isDirty() : false;
   const isCollapsed = (g) => !!(state.ui.paramsCollapsed && state.ui.paramsCollapsed[g]);
   const notesOpen = () => state.ui.paramsNotesOpen !== false;
@@ -535,15 +536,33 @@
       const err = AS.schemaError(params.structuredSchema);
       if (err) { AS._paramsError = err; mount(); AS.toast('先修正 JSON Schema：' + err, 'error'); return; }
     }
-    const pr = currentPreset();
-    if (pr) pr.params = AS.clone(params);
-    else { const n = { id: AS.uid('p'), name: '自定义预设', params: AS.clone(params) }; state.presets.push(n); state.activePresetId = n.id; }
-    AS.saveNow(); mount();
-    AS.toast('参数已保存到预设', 'ok', 1600);
+    let pr = currentPreset();
+    if (pr && state.prefs.confirmPreset) {
+      const changed = Object.keys(AS.DEFAULT_PARAMS).filter(k => JSON.stringify(params[k]) !== JSON.stringify(pr.params[k]));
+      if (changed.length) {
+        const names = changed.slice(0, 6).join(', ') + (changed.length > 6 ? ' +' + (changed.length - 6) : '');
+        const ok = await AS.confirm('保存预设更改', '将 ' + changed.length + ' 个新字段保存到预设 “' + pr.name + '”：' + names + '。是否继续？', '保存更改');
+        if (!ok) return;
+        if (currentPreset() !== pr) return;
+      }
+    }
+    if (!pr) { pr = { id: AS.uid('p'), name: '自定义预设', params: AS.clone(params) }; state.presets.push(pr); state.activePresetId = pr.id; }
+    pr.params = AS.clone(params);
+    let syncError = '';
     try {
+      // Sync sampling/launch fields first so a captured launch snapshot describes the
+      // actual final backend settings, not a stale value just before this save.
       await AS.api('/api/settings', { method: 'PUT', body: { temperature: params.temperature, top_p: params.top_p, max_tokens: params.max_tokens, presence_penalty: params.presence_penalty, frequency_penalty: params.frequency_penalty, top_k: params.top_k, repetition_penalty: params.repetition_penalty, min_p: params.min_p, context_length: Math.round(params.context_length), cpu_threads: Math.round(params.cpuThreads) } });
-      AS.toast('已同步到本地服务', 'info', 2200);
-    } catch (e) { AS.toast('仅保存到本地预设，同步服务设置失败：' + e.message, 'warn', 4200); }
+    } catch (e) { syncError = (e && e.message) || String(e); }
+    let loadWarning = '';
+    if (loadConfigEnabled()) {
+      try { pr.loadConfig = await AS.PresetLoadConfig.capture(); }
+      catch (e) { delete pr.loadConfig; loadWarning = '加载配置未保存：' + ((e && e.message) || e); }
+    } else delete pr.loadConfig;
+    AS.saveNow(); mount();
+    if (syncError) AS.toast('仅保存到本地预设，同步服务设置失败：' + syncError, 'warn', 4200);
+    else AS.toast(loadConfigEnabled() && pr.loadConfig ? '参数和模型加载配置已保存到预设，已同步到本地服务' : '参数已保存到预设，已同步到本地服务', 'ok', 1900);
+    if (loadWarning) AS.toast(loadWarning + '；下次加载模型时生效', 'warn', 4200);
   }
   async function choosePreset(id) {
     if (id === state.activePresetId) return;
@@ -559,7 +578,15 @@
     if (!Array.isArray(state.params.stopStrings)) state.params.stopStrings = [];
     normalizeParamValues(state.params);
     AS._paramsError = '';
-    AS.saveNow(); mount();
+    AS.saveNow();
+    let restored = false, loadError = '';
+    if (loadConfigEnabled() && pr.loadConfig) {
+      try { await AS.PresetLoadConfig.apply(pr.loadConfig); restored = true; }
+      catch (e) { loadError = (e && e.message) || String(e); }
+    }
+    mount();
+    if (loadError) AS.toast('已切换预设参数，但恢复加载配置失败：' + loadError, 'error', 4800);
+    else if (restored) AS.toast('已切换预设并恢复模型加载配置；重新加载模型后生效', 'ok', 3000);
   }
   function clearPreset() {
     state.activePresetId = '';
@@ -576,10 +603,16 @@
     setTimeout(() => { inp.focus(); inp.select(); }, 30);
   }
   function createPreset() {
-    nameModal('新建预设', '预设名称', '', '创建预设', name => {
+    nameModal('新建预设', '预设名称', '', '创建预设', async name => {
       const pr = { id: AS.uid('p'), name, params: AS.clone(p()) };
       state.presets.push(pr); state.activePresetId = pr.id;
-      AS.saveNow(); mount(); AS.toast('已创建预设 “' + name + '”', 'ok');
+      let loadWarning = '';
+      if (loadConfigEnabled()) {
+        try { pr.loadConfig = await AS.PresetLoadConfig.capture(); }
+        catch (e) { loadWarning = (e && e.message) || String(e); }
+      }
+      AS.saveNow(); mount(); AS.toast('已创建预设 “' + name + '”' + (pr.loadConfig ? '（含模型加载配置）' : ''), 'ok');
+      if (loadWarning) AS.toast('新预设未包含加载配置：' + loadWarning, 'warn', 4200);
     });
   }
   function duplicatePreset() {
@@ -587,6 +620,7 @@
     normalizeParamValues(pr.params);
     nameModal('复制预设', '新预设名称', pr.name + ' 副本', '复制', name => {
       const n = { id: AS.uid('p'), name, params: AS.clone(pr.params) };
+      if (loadConfigEnabled() && pr.loadConfig) n.loadConfig = AS.clone(pr.loadConfig);
       state.presets.push(n); state.activePresetId = n.id;
       AS.saveNow(); mount(); AS.toast('已复制预设', 'ok');
     });
@@ -606,7 +640,12 @@
     const pr = currentPreset(); if (!pr) return;
     const unsafe = [92, 47, 58, 42, 63, 34, 60, 62, 124];
     const safe = Array.from(pr.name).map(ch => unsafe.indexOf(ch.charCodeAt(0)) >= 0 ? '_' : ch).join('');
-    AS.copyTextToFile(safe + '.aila-preset.json', JSON.stringify({ format: 'aila-preset', version: 1, preset: pr }, null, 2));
+    const exported = AS.clone(pr);
+    if (loadConfigEnabled() && exported.loadConfig) {
+      const config = AS.PresetLoadConfig.sanitize(exported.loadConfig);
+      if (config) exported.loadConfig = config; else delete exported.loadConfig;
+    } else delete exported.loadConfig;
+    AS.copyTextToFile(safe + '.aila-preset.json', JSON.stringify({ format: 'aila-preset', version: exported.loadConfig ? 2 : 1, preset: exported }, null, 2));
     AS.toast('已导出预设', 'ok');
   }
   function importPreset() {

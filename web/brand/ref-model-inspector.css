@@ -2,8 +2,7 @@
    Chat keeps its own parameter pane. Server and Library use these primitives
    so the right sidebar reads and moves as one family across model pages. */
 
-/* ---------- one dock model: all right sidebars are 280px columns ---------- */
-.dev-body{--dev-aside-w:280px}
+/* ---------- one dock model: shared right-sidebar dock widths live on .dev-view ---------- */
 .lib-aside{--dock-w:var(--lib-aside-w);width:var(--lib-aside-w);flex:0 0 auto;min-width:0;min-height:0;border-left:1px solid var(--border);background:var(--surface-dock);color:var(--text);overflow:hidden}
 .lib-aside.is-collapsed{width:0;opacity:0;border-left-width:0;pointer-events:none}
 .lib-aside .li-surface{display:flex;flex-direction:column;width:var(--lib-aside-w);height:100%;min-height:0}
@@ -103,7 +102,5 @@
 .ref-lib .rl-info-toggle:focus-visible,.mi-more:focus-visible,.mi-dismiss:focus-visible,.mi-action:focus-visible,.mi-tab:focus-visible,.mi-copy:focus-visible,.mi-primary:focus-visible,.mi-secondary:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
 .mi-tab:focus-visible{outline-offset:-2px}
 
-/* ---------- responsive: overlay remains a complete, dismissible right sidebar ---------- */
-@media(max-width:1400px){.dev-body{--dev-aside-w:260px}}
-@media(max-width:1180px){.dev-body{--dev-aside-w:280px}.dev-aside.dev-aside-model{position:absolute;right:0;top:0;bottom:0;z-index:20;box-shadow:var(--shadow-popover)}}
+/* ---------- responsive: Library may overlay at narrow widths; developer docks stay grid columns ---------- */
 @media(max-width:1000px){.ref-lib .lib-aside{position:absolute;right:0;top:0;bottom:0;z-index:20;box-shadow:var(--shadow-popover)}.ref-lib .li-dismiss{display:inline-flex}}

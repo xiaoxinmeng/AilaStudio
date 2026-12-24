@@ -12,7 +12,7 @@
 
 ## 对话与 OpenAI 兼容桥
 
-- `POST /api/chat/completions` 或 `/v1/chat/completions`；消息、模型和采样参数校验后转发到配置的上游，`stream:true` 以 SSE 返回。温度、top_p、top_k、惩罚等参数在基准测试中实际出现在上游 JSON 请求中。
+- `POST /api/chat/completions` 或 `/v1/chat/completions`；消息、模型和采样参数校验后转发到配置的上游，`stream:true` 以 SSE 返回。温度、top_p、top_k、惩罚等参数在基准测试中实际出现在上游 JSON 请求中。流式请求可选传 `stream_options:{"include_usage":true}`（仅允许该布尔键），上游支持时最后的用量块会随终态 `usage` 返回并写入会话消息；不支持该扩展的上游按既有可选参数降级流程重试，不伪造用量。
 - `GET /v1/models`、`/api/models` → 上游模型清单；原前端会话/历史接口在 `server.py` 提供。
 - 流式增量映射为 `data: {choices:[{delta:{content}|{reasoning_content},finish_reason}]}`，最终 `[DONE]`；上游 HTTP 失败或中途断流以错误终态返回，不伪装为完整答案。
 - `POST /api/chat/cancel` 或 `{request_id}` → 取消当前生成；前端保留已收到内容并标记 cancelled。

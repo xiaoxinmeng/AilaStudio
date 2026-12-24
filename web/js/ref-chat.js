@@ -35,6 +35,46 @@
     if (!state.ui.loadConfigs || typeof state.ui.loadConfigs !== 'object') state.ui.loadConfigs = {};
     if (state.prefs.loadAdvanced == null) state.prefs.loadAdvanced = true;
   }
+  // The Aila engine reports its resident model footprint plus per-session device/host reservations in /health.
+  // Derive the load estimate from that telemetry for the model that is actually loaded; never borrow one model's
+  // numbers for another model or invent a value when the engine did not report the required fields.
+  function reportedBytes(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  function sameLoadedModel(status, model) {
+    if (!model || !status) return false;
+    const health = status.health && typeof status.health === 'object' ? status.health : {};
+    const modalMods = health.modality_models && typeof health.modality_models === 'object' ? health.modality_models : {};
+    const normalize = function (value) { return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); };
+    const active = [status.model_id, status.model_name, status.model, health.model, modalMods.llm].filter(function (value) { return typeof value === 'string' && value.trim(); }).map(normalize);
+    if (!active.length) return false;
+    const paths = [model.path, model.dir, model.model_path].filter(function (value) { return typeof value === 'string' && value.trim(); }).map(normalize);
+    const activePaths = active.filter(function (value) { return value.indexOf('/') >= 0; });
+    if (paths.length && activePaths.length) return paths.some(function (path) { return activePaths.indexOf(path) >= 0; });
+    const ids = [model.id, model.name].filter(function (value) { return typeof value === 'string' && value.trim(); }).map(normalize);
+    return active.some(function (name) { return ids.indexOf(name) >= 0 || ids.indexOf(name.split('/').pop()) >= 0; });
+  }
+  function modelMemoryUsage(model, status) {
+    const m = model && typeof model === 'object' ? model : {}, st = status && typeof status === 'object' ? status : {};
+    let gpu = reportedBytes(m.estimated_gpu_bytes); if (gpu == null) gpu = reportedBytes(st.estimated_gpu_bytes);
+    let total = reportedBytes(m.estimated_total_bytes); if (total == null) total = reportedBytes(st.estimated_total_bytes);
+    const health = st.health && typeof st.health === 'object' ? st.health : {};
+    const mem = health.memory && typeof health.memory === 'object' ? health.memory : null;
+    const resident = mem && reportedBytes(mem.model_resident_device_bytes_at_load),
+      perSessionGpu = mem && reportedBytes(mem.session_device_reservation_bytes),
+      perSessionHost = mem && reportedBytes(mem.session_host_reservation_bytes),
+      sessions = health.max_sessions != null ? health.max_sessions : health.per_worker_sessions;
+    if ((gpu == null || total == null) && st.ready === true && sameLoadedModel(st, m) && mem && resident > 0 &&
+        perSessionGpu != null && perSessionHost != null && Number.isInteger(sessions) && sessions > 0) {
+      const telemetryGpu = resident + sessions * perSessionGpu;
+      // Total includes the host-side session reservations in addition to what is resident on the device.
+      const telemetryTotal = telemetryGpu + sessions * perSessionHost;
+      if (gpu == null) gpu = telemetryGpu;
+      if (total == null) total = telemetryTotal;
+    }
+    return { gpu: gpu, total: total };
+  }
+  NS.modelMemoryUsage = modelMemoryUsage;
   function onReady(fn) { if (document.readyState === 'complete') fn(); else window.addEventListener('load', fn, { once: true }); }
 
   onReady(function () {
@@ -53,6 +93,8 @@
     if (typeof orig.refreshEngine === 'function' && !orig.refreshEngine.__refChatQuickRefresh) {
       const wrappedRefreshEngine = async function () {
         const result = await orig.refreshEngine.apply(this, arguments);
+        paintMeta();
+        dismissResidentLoadDialog();
         const sig = quickEngineSignature();
         if (sig !== lastQuickEngineSig) { lastQuickEngineSig = sig; if ($('.ref-quick-models')) paintQuickModels(); }
         return result;
@@ -86,6 +128,36 @@
       if (!bits.length) return '';
       return bits.map(function (b) { return '<span class="ref-stat">' + icon(b[0], 'sm') + '<span>' + esc(b[1]) + '</span></span>'; }).join('');
     }
+    function debugHtml(m) {
+      if (!m || m.role !== "assistant" || state.prefs.showDebugBlocks === false) return "";
+      const d = m.debug && typeof m.debug === "object" ? m.debug : null;
+      const u = m.usage && typeof m.usage === "object" ? m.usage : {};
+      if (!d && m.elapsedMs == null && !Object.keys(u).length) return "";
+      const rows = [];
+      const add = function (key, label, value) { rows.push("<div class='ref-debug-row'><dt>" + esc(label) + "</dt><dd data-debug-key='" + esc(key) + "'>" + esc(value) + "</dd></div>"); };
+      if (d) {
+        add("requestId", "请求 ID", d.requestId || "—");
+        add("endpoint", "传输", "POST /api/chat/completions · SSE");
+      }
+      add("model", "模型", m.model || "—");
+      const status = m.streaming ? "streaming" : m.cancelled ? "cancelled" : m.error ? "error" : "completed";
+      add("status", "状态", status);
+      const ms = Number(m.elapsedMs);
+      add("elapsed", "总耗时", m.elapsedMs != null && Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(2) + " s · " + Math.round(ms) + " ms" : m.streaming ? "生成中…" : "—");
+      if (d) {
+        const first = Number(d.firstDeltaMs);
+        add("firstDelta", "首个增量", d.firstDeltaMs != null && Number.isFinite(first) && first >= 0 ? Math.round(first) + " ms" : m.streaming ? "等待响应…" : "—");
+        add("reasoningDuration", "推理耗时", m.reasoningMs != null && Number.isFinite(Number(m.reasoningMs)) ? (Number(m.reasoningMs) / 1000).toFixed(2) + " s" : "—");
+        add("deltas", "增量分片", String(Number(d.deltaChunks) || 0) + " · 正文 " + String(Number(d.contentChunks) || 0) + " · 推理 " + String(Number(d.reasoningChunks) || 0));
+      }
+      const usageBits = [];
+      if (u.prompt_tokens != null) usageBits.push("输入 " + u.prompt_tokens);
+      if (u.completion_tokens != null) usageBits.push("输出 " + u.completion_tokens);
+      if (u.total_tokens != null) usageBits.push("总计 " + u.total_tokens);
+      add("usage", "Token 用量", usageBits.length ? usageBits.join(" · ") : "—");
+      add("finish", "结束原因", m.finish_reason != null ? String(m.finish_reason) : m.cancelled ? "cancelled" : m.error ? "error" : m.streaming ? "—" : "—");
+      return "<details class='ref-debug-block' data-ref-debug><summary><span class='ref-debug-tag'>DEBUG INFO</span><span>请求诊断</span></summary><dl>" + rows.join("") + "</dl></details>";
+    }
     // Called both after full renders and from the real streaming paint loop.
     NS.decorateMessage = function (m, el) {
       if (!m || m.role !== 'assistant' || !el) return;
@@ -97,22 +169,67 @@
       }
       let think = body.querySelector(':scope > .reasoning');
       if (m.reasoning) {
-        if (!think) { think = document.createElement('details'); think.className = 'reasoning ref-reasoning'; think.open = !!state.prefs.reasoningDefaultOpen; think.innerHTML = '<summary></summary><div class="reasoning-body"></div>'; body.insertBefore(think, body.firstChild); }
+        if (!think) {
+          think = document.createElement('details'); think.className = 'reasoning ref-reasoning'; think.open = !!state.prefs.reasoningDefaultOpen;
+          think.innerHTML = '<summary><span class="rr-icon" aria-hidden="true">' + icon('zap', 'sm') + '</span><span class="rr-label"></span><span class="rr-time"></span><span class="rr-hint" aria-hidden="true"></span></summary><div class="reasoning-body"></div>';
+          const modelTag = body.querySelector(':scope > .ref-msg-model');
+          if (modelTag) modelTag.insertAdjacentElement('afterend', think); else body.insertBefore(think, body.firstChild);
+        }
         think.classList.add('ref-reasoning');
         const sum = think.querySelector('summary'), text = think.querySelector('.reasoning-body');
+        // Base renderer already emits a plain <summary>思考过程</summary>. Upgrade
+        // that markup in place on full renders instead of leaving mixed styles.
+        if (sum && !sum.querySelector('.rr-label')) sum.innerHTML = '<span class="rr-icon" aria-hidden="true">' + icon('zap', 'sm') + '</span><span class="rr-label"></span><span class="rr-time"></span><span class="rr-hint" aria-hidden="true"></span>';
+        const live = !!m.streaming && m.reasoningMs == null;
+        think.classList.toggle('is-thinking', live);
         if (sum) {
-          const live = m.streaming && m.reasoningMs == null;
           const ms = m.reasoningMs != null ? m.reasoningMs : (m.reasoningStarted != null ? Math.max(0, performance.now() - m.reasoningStarted) : 0);
-          sum.textContent = (live ? 'Thinking… ' : 'Thought for ') + (ms / 1000).toFixed(2) + ' seconds';
+          const label = sum.querySelector('.rr-label'), time = sum.querySelector('.rr-time');
+          if (label) label.textContent = live ? 'Thinking…' : 'Thought for';
+          if (time) time.textContent = (ms / 1000).toFixed(2) + ' seconds';
         }
-        if (text) text.textContent = m.reasoning;
+        if (text) {
+          const value = m.reasoning;
+          if (text.textContent !== value) {
+            const stick = live && think.open && text.dataset.filled === '1' && text.scrollHeight - text.scrollTop - text.clientHeight < 36;
+            text.textContent = value;
+            if (live && think.open && (stick || text.dataset.filled !== '1')) text.scrollTop = text.scrollHeight;
+            text.dataset.filled = '1';
+          }
+        }
       } else if (think) think.remove();
+      // A disabled content channel is a transport/model limitation. Never leave
+      // a blank reply: either show the recovered final section above, or explain
+      // that only the thought stream arrived and offer the process disclosure.
+      const md = body.querySelector(':scope > .md'); let notice = body.querySelector(':scope > .ref-answer-notice');
+      // Once the user saves an edit it is no longer an automatic extraction:
+      // drop the provenance treatment, and never call an intentionally emptied
+      // edited reply a model-side missing answer.
+      const recovered = !!m.recoveredFromReasoning && !m.edited && !m.streaming && !m.error && !!m.content;
+      const thoughtOnly = !m.streaming && !m.error && !m.cancelled && !m.edited && !!m.reasoning && !m.content;
+      if (md && (recovered || thoughtOnly)) {
+        const kind = recovered ? 'recovered' : 'thought-only';
+        if (!notice) { notice = document.createElement('div'); notice.className = 'ref-answer-notice'; notice.setAttribute('role', 'status'); md.insertAdjacentElement('beforebegin', notice); }
+        if (notice.dataset.kind !== kind) {
+          notice.dataset.kind = kind;
+          notice.innerHTML = recovered
+            ? icon('zap', 'sm') + '<span class="ra-label">回答</span><span class="ra-origin">已从思考记录末尾整理</span>'
+            : icon('info', 'sm') + '<span class="ra-label">未收到最终回答</span><span class="ra-origin">模型只返回了思考过程，可展开上方记录查看或重试。</span>';
+        }
+      } else if (notice) notice.remove();
+      el.classList.toggle('has-recovered-answer', recovered);
       let stats = body.querySelector(':scope > .ref-msg-stats');
       const html = statsHtml(m);
       if (html) {
         if (!stats) { stats = document.createElement('div'); stats.className = 'ref-msg-stats'; const tools = body.querySelector(':scope > .msg-tools'); if (tools) body.insertBefore(stats, tools); else body.appendChild(stats); }
         if (stats.dataset.sig !== html) { stats.innerHTML = html; stats.dataset.sig = html; }
       } else if (stats) stats.remove();
+      let debug = body.querySelector(':scope > .ref-debug-block');
+      const debugMarkup = debugHtml(m);
+      if (debugMarkup) {
+        if (!debug) { debug = document.createElement('details'); body.insertBefore(debug, body.querySelector(':scope > .msg-tools')); }
+        if (debug.dataset.sig !== debugMarkup) { debug.className = 'ref-debug-block'; debug.innerHTML = debugMarkup.replace(/^<details[^>]*>/, '').replace(/<\/details>$/, ''); debug.dataset.sig = debugMarkup; }
+      } else if (debug) debug.remove();
       const oldMeta = body.querySelector('.msg-tools .msg-meta'); if (oldMeta) oldMeta.remove();
     };
     function decorateMessages() {
@@ -120,6 +237,7 @@
       const byId = {}; c.messages.forEach(function (m) { byId[m.id] = m; });
       $$('.msg.assistant[data-msg]', view).forEach(function (el) { NS.decorateMessage(byId[el.dataset.msg], el); });
     }
+    NS.decorateMessages = decorateMessages;
 
     function decorateChat() {
       const view = $('#chatView'); if (!view) return;
@@ -192,6 +310,7 @@
       const pane = paneConversation(); if (!pane || state.generating) return;
       if (AS.cancelEditMessage) AS.cancelEditMessage({ render: false, save: false, focus: false });
       state.currentId = pane.id; state.ui.chatSplitId = null;
+      if (AS.restoreConversationModel) AS.restoreConversationModel(pane);
       AS.saveNow(); AS.renderSidebar(); AS.renderChat();
       const ta = $('#prompt'); if (ta) ta.focus();
     }
@@ -203,6 +322,7 @@
       if (bar) {
         bar.innerHTML = '<button class="composer-tool ref-tip-host" id="attachBtn" aria-label="添加附件">' + icon('plus') + tipHTML('添加附件', 'paperclip', 'top', true) + '</button>' +
           '<button class="composer-tool" id="refIntegrationsBtn" title="Integrations" aria-label="Integrations" aria-haspopup="dialog">' + icon('wrench') + '</button>' +
+          '<span class="composer-caps" id="composerCaps" aria-label="当前模型的快捷能力标签"></span>' +
           '<span class="grow"></span>' +
           '<span class="ref-composer-meta" id="refComposerMeta">N/A</span>' +
           '<span class="ref-composer-sep" aria-hidden="true"></span>' +
@@ -213,6 +333,14 @@
         ib.onclick = function (e) { toggleIntegrations(e.currentTarget); };
         $('#sendBtn').onclick = onSendClick;
       }
+      const wrap = composer.parentElement;
+      let recall = wrap && wrap.querySelector(':scope > #reloadLastModel');
+      if (wrap && !recall) {
+        recall = document.createElement('button'); recall.type = 'button'; recall.id = 'reloadLastModel'; recall.className = 'ref-reload-model'; recall.hidden = true;
+        recall.innerHTML = icon('refresh', 'sm') + '<span>重新加载上次使用的模型</span><kbd>Ctrl+R</kbd>';
+        wrap.insertBefore(recall, composer);
+      }
+      if (recall) recall.onclick = function () { reloadRememberedModel(); };
       const ta = $('#prompt');
       if (ta) ta.addEventListener('input', paintMeta);
       paintMeta();
@@ -224,13 +352,63 @@
       AS.sendPrompt();
     }
 
+    function activeContextLimit() {
+      const inst = instanceFor(state.activeModel); const h = (inst && inst.health) || {};
+      const candidates = [h.context_tokens, h.context_length, h.context, inst && inst.context_length, inst && inst.contextTokens];
+      for (let i = 0; i < candidates.length; i++) { const n = Number(candidates[i]); if (isFinite(n) && n > 0) return Math.floor(n); }
+      const model = ((AS.engine && AS.engine.models) || []).find(function (m) { return m && m.id === state.activeModel; });
+      const fallback = Number(model && (model.context_length || model.context_tokens)); return isFinite(fallback) && fallback > 0 ? Math.floor(fallback) : null;
+    }
+    function declaredCapabilities(obj) {
+      let c = obj && (obj.capabilities != null ? obj.capabilities : obj.caps); if (typeof c === 'string') c = c.split(/[,\s]+/);
+      return Array.isArray(c) ? c.filter(Boolean).map(function (x) { return String(x).toLowerCase(); }) : [];
+    }
+    function activeCapabilities() {
+      if (!modelReady()) return [];
+      const inst = instanceFor(state.activeModel) || {}; const h = inst.health || {};
+      const lib = ((AS.lib && AS.lib.models) || []).find(function (m) { return m && m.id === state.activeModel; }) || {};
+      const declared = declaredCapabilities(lib).concat(declaredCapabilities(inst), declaredCapabilities(h));
+      const has = function (words) { return words.some(function (w) { return declared.some(function (d) { return d === w || d.indexOf(w) >= 0; }); }); };
+      const levels = h.reasoning_effort_levels || h.reasoning_levels || h.reasoning_modes;
+      const think = h.reasoning_effort_supported === true || h.supports_reasoning === true || h.reasoning === true || h.default_reasoning_effort != null || (Array.isArray(levels) && levels.length > 0) || has(['reasoning', 'thinking', 'think']);
+      const vision = !!(h.modalities && h.modalities.vision === true) || !!(h.planned_modalities && h.planned_modalities.vision === true) || !!(inst.modalities && inst.modalities.vision === true) || has(['vision', 'image-text-to-text', 'multimodal', 'multimodal-input']);
+      const caps = []; if (think) caps.push('think'); if (vision) caps.push('vision'); return caps;
+    }
+    function paintCapabilityTags() {
+      const host = $('#composerCaps'); if (!host) return;
+      const caps = activeCapabilities(); const on = !!state.params.reasoningEnabled; const sig = caps.join(',') + '|' + (on ? '1' : '0');
+      if (host.dataset.sig === sig) return; host.dataset.sig = sig;
+      let html = '';
+      if (caps.indexOf('think') >= 0) html += '<button type="button" id="capThinkBtn" class="composer-cap cap-think' + (on ? ' is-on' : '') + '" aria-label="Think 思考模式" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + (on ? '思考模式已开启；点击关闭' : '点击开启思考模式') + '"><svg class="icon sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M8.5 15.5a6 6 0 1 1 7 0c-.8.6-1.5 1.3-1.5 2.5h-4c0-1.2-.7-1.9-1.5-2.5Z"/></svg><span>Think</span></button>';
+      if (caps.indexOf('vision') >= 0) html += '<span class="composer-cap cap-vision" role="note" aria-label="此模型支持视觉输入" title="已加载模型报告：支持视觉输入">' + icon('eye', 'sm') + '<span>Vision</span></span>';
+      host.innerHTML = html; const think = $('#capThinkBtn');
+      if (think) think.onclick = function () { state.params.reasoningEnabled = !state.params.reasoningEnabled; AS.saveNow(); if (typeof AS.renderParams === 'function') AS.renderParams(); if (AS.updateComposer) AS.updateComposer(); };
+    }
+    function reloadRememberedModel() {
+      const c = AS.current(); const id = AS.conversationModel ? AS.conversationModel(c) : ''; if (!id || loadingRequests.has(id)) return false;
+      const inst = instanceFor(id); if (state.activeModel === id && modelReady()) return true;
+      if (instanceReady(inst) && state.activeModel !== id) { rememberSelectedModel(id); if (AS.updateComposer) AS.updateComposer(); return true; }
+      if (instanceLoading(inst)) return false; loadModelForChat(id); return true;
+    }
+    NS.reloadRememberedModel = reloadRememberedModel;
+    function paintRecallModel() {
+      const btn = $('#reloadLastModel'); if (!btn) return;
+      const c = AS.current(); const id = c && AS.conversationModel ? AS.conversationModel(c) : '';
+      const inst = id ? instanceFor(id) : null; const loading = !!id && (loadingRequests.has(id) || instanceLoading(inst));
+      const readyHere = !!id && state.activeModel === id && modelReady();
+      btn.hidden = !id || loading || readyHere; btn.dataset.model = id || '';
+      btn.disabled = !btn.hidden && loading;
+      btn.title = id ? '重新加载 ' + id + ' 并用于当前对话' : '';
+      btn.setAttribute('aria-label', id ? '重新加载上次使用的模型：' + id + '，快捷键 Ctrl+R' : '重新加载上次使用的模型');
+    }
     function paintMeta() {
       const el = $('#refComposerMeta'); if (!el) return;
-      const ta = $('#prompt'); const val = ta ? ta.value : '';
-      if (!modelReady()) { el.textContent = modelUnavailableLabel() || 'N/A'; el.classList.add('is-muted'); }
-      else if (state.generating) { el.textContent = '生成中…'; el.classList.remove('is-muted'); }
-      else { el.textContent = val.trim() ? '约 ' + AS.estTokens(val) + ' tokens' : '0 tokens'; el.classList.remove('is-muted'); }
+      const ta = $('#prompt'); const val = ta ? ta.value : ''; const count = val.trim() ? AS.estTokens(val) : 0; const limit = activeContextLimit();
+      el.textContent = String(count) + '/' + (limit == null ? '—' : String(limit));
+      el.title = '估算输入 tokens / 当前已加载模型的上下文窗口上限' + (limit == null ? '（模型就绪后显示上限）' : '');
+      el.classList.toggle('is-muted', limit == null); el.classList.toggle('is-over', limit != null && count > limit);
       const composer = $('#composer'); if (composer) composer.classList.toggle('ref-model-na', !modelReady());
+      paintCapabilityTags(); paintRecallModel();
     }
 
     AS.sendPrompt = async function () {
@@ -254,6 +432,16 @@
       try { return await run; } finally { paintMeta(); }
     };
 
+    // Capture before the optional regenerate binding: when this conversation needs its saved model back, Ctrl+R reloads that model.
+    document.addEventListener('keydown', function (e) {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key).toLowerCase() !== 'r') return;
+      if (state.view !== 'chat' || ($('#modalRoot') && $('#modalRoot').children.length)) return;
+      const c = AS.current(); const id = c && AS.conversationModel ? AS.conversationModel(c) : ''; if (!id) return;
+      const inst = instanceFor(id); if (loadingRequests.has(id) || instanceLoading(inst)) return;
+      if (state.activeModel === id && modelReady()) return;
+      if (!reloadRememberedModel()) return;
+      e.preventDefault(); e.stopPropagation();
+    }, true);
     document.addEventListener('keydown', function (e) {
       const t = e.target;
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !t || t.id !== 'prompt' || state.generating || modelReady()) return;
@@ -426,14 +614,8 @@
           '<input id="sideSearch" placeholder="搜索聊天..." value="' + esc(state.ui.chatSearch || '') + '" aria-label="搜索聊天">' +
           '<button class="clear-search" id="clearSideSearch" aria-label="清除搜索">' + icon('x', 'sm') + '</button></div>' +
         '<button class="side-command ref-new-folder" id="sbNewFolder"><span class="icon">' + icon('folderplus', 'sm') + '</span><span>新建文件夹</span></button>' +
-        '<div class="side-list ref-side-list">' + listHTML + '</div>' +
-        '<div class="ref-side-foot"><div class="ref-side-stats">' +
-          '<button class="icon-btn" id="sideSettings" title="App Settings" aria-label="应用设置">' + icon('settings', 'sm') + '</button>' +
-          '<span class="mem-pill" id="refMemPill" title="已用内存">' + icon('drive', 'sm') + '<span>0 GB</span></span>' +
-          '<span class="mem-pill" id="refCpuPill" title="CPU 占用">' + icon('cpu', 'sm') + '<span>0.0%</span></span>' +
-        '</div></div>');
+        '<div class="side-list ref-side-list">' + listHTML + '</div>');
       bindSidebar(sb);
-      paintSideStats();
       if ($('.ref-quick-models')) paintQuickModels();
     }
 
@@ -505,6 +687,7 @@
       }
       if (AS.cancelEditMessage) AS.cancelEditMessage({ render: false, save: false, focus: false });
       state.currentId = c.id;
+      if (AS.restoreConversationModel) AS.restoreConversationModel(c);
       AS.saveNow();
       renderSidebar();
       AS.showView('chat');
@@ -544,11 +727,18 @@
         { icon: 'edit3', label: '重命名文件夹', onClick: function () { AS.newFolderModal(f); } },
         '-',
         { icon: 'trash', label: '删除文件夹', danger: true, onClick: async function () {
-          if (!await AS.confirm('删除文件夹', '将删除文件夹“' + f.name + '”。其中的聊天会保留并移回聊天列表。', '删除', true)) return;
+          const recycle = state.prefs.trashChats === true;
+          const message = recycle ? '将把文件夹“' + f.name + '”移到系统回收站；其中的聊天会保留并移回聊天列表。' : '将删除文件夹“' + f.name + '”。其中的聊天会保留并移回聊天列表。';
+          if (!await AS.confirm('删除文件夹', message, recycle ? '移到回收站' : '删除', true)) return;
+          if (recycle) {
+            try { await AS.moveToSystemRecycleBin('folder', f); }
+            catch (e) { AS.toast('无法移到系统回收站，文件夹未删除：' + ((e && e.message) || e), 'error', 5500); return; }
+          }
           state.folders = state.folders.filter(function (x) { return x.id !== f.id; });
           state.conversations.forEach(function (c) { if (c.folderId === f.id) c.folderId = null; });
           state.ui.expandedFolders = (state.ui.expandedFolders || []).filter(function (x) { return x !== f.id; });
           AS.saveNow(); renderSidebar();
+          AS.toast(recycle ? '文件夹已移到系统回收站，聊天已保留' : '已删除文件夹', 'ok');
         } }
       ], Math.max(8, r.right - 200), r.bottom + 4, { minWidth: 200 });
     }
@@ -585,7 +775,13 @@
     }
 
     async function deleteConversation(c) {
-      if (!await AS.confirm('删除聊天', '将删除“' + c.title + '”及其全部消息。此操作不可撤销。', '删除', true)) return;
+      const recycle = state.prefs.trashChats === true;
+      const message = recycle ? '将把“' + c.title + '”及其全部消息移到 Windows 系统回收站，之后可从回收站还原备份文件。' : '将删除“' + c.title + '”及其全部消息。此操作不可撤销。';
+      if (!await AS.confirm('删除聊天', message, recycle ? '移到回收站' : '删除', true)) return;
+      if (recycle) {
+        try { await AS.moveToSystemRecycleBin('chat', AS.clone(c)); }
+        catch (e) { AS.toast('无法移到系统回收站，聊天未删除：' + ((e && e.message) || e), 'error', 5500); return; }
+      }
       if (state.currentId === c.id && AS.cancelEditMessage) AS.cancelEditMessage({ restoreDraft: false, render: false, save: false, focus: false });
       const generating = state.generating;
       if (generating && generating.convId === c.id) {
@@ -595,22 +791,14 @@
         try { await AS.api('/api/chat/cancel', { method: 'POST', body: { request_id: generating.requestId } }); } catch (e) {}
       }
       state.conversations = state.conversations.filter(function (x) { return x.id !== c.id; });
-      if (state.currentId === c.id) state.currentId = state.conversations[0] ? state.conversations[0].id : null;
+      if (state.currentId === c.id) { state.currentId = state.conversations[0] ? state.conversations[0].id : null; if (AS.restoreConversationModel) AS.restoreConversationModel(AS.current()); }
       AS.saveNow(); renderSidebar();
       if (state.view === 'chat') AS.renderChat();
-      AS.toast('已删除聊天', 'ok');
+      AS.toast(recycle ? '聊天已移到 Windows 系统回收站' : '已删除聊天', 'ok');
     }
 
     function paintSideStats() {
-      const mem = $('#refMemPill span'), cpu = $('#refCpuPill span');
-      if (!mem || !cpu) return;
-      const sys = AS.settings && AS.settings.sys;
-      if (!sys) { mem.textContent = '0 GB'; cpu.textContent = '0.0%'; return; }
-      const used = Math.max(0, (sys.memory_total || 0) - (sys.memory_available || 0));
-      mem.textContent = AS.bytes(used);
-      cpu.textContent = (sys.cpu_usage != null ? Math.round(sys.cpu_usage) : 0) + '%';
-      const mp = $('#refMemPill'); if (mp) mp.title = '已用内存 ' + AS.bytes(used) + ' / ' + AS.bytes(sys.memory_total || 0);
-      const cp = $('#refCpuPill'); if (cp) cp.title = (sys.cpu_name || 'CPU') + ' · ' + (sys.cores || '?') + ' 核心';
+      if (typeof AS.paintSidebarStats === 'function') AS.paintSidebarStats();
     }
     AS.refreshSystem = async function () {
       const r = await orig.refreshSystem.apply(this, arguments);
@@ -619,6 +807,36 @@
     };
 
     /* ---------- quick model picker ---------- */
+    let quickAltHeld = false;
+    const loadingRequests = new Set();
+    function manualPreference() { return state.prefs.chatManualLoad === true; }
+    // The physical Alt key previews the opposite choice: the switch slides and Alt lights up.
+    function syncQuickAlt(held) {
+      quickAltHeld = !!held; const panel = $('.ref-quick-models'); if (!panel) return;
+      const effective = manualPreference() !== quickAltHeld; const box = $('#qmManual');
+      if (box) box.checked = effective;
+      panel.classList.toggle('qm-alt-held', quickAltHeld); panel.classList.toggle('qm-manual-effective', effective);
+      const key = panel.querySelector('.qm-alt-key'); if (key) { key.classList.toggle('is-active', quickAltHeld); key.setAttribute('aria-pressed', quickAltHeld ? 'true' : 'false'); }
+      const foot = panel.querySelector('.qm-foot'); if (foot) foot.title = quickAltHeld ? (effective ? '已按住 Alt：临时切换为手动选择加载参数' : '已按住 Alt：临时切换为自动加载') : '';
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Alt' || !$('.ref-quick-models')) return;
+      syncQuickAlt(true); if (e.preventDefault) e.preventDefault();
+    }, true);
+    document.addEventListener('keyup', function (e) { if (e.key === 'Alt') syncQuickAlt(false); }, true);
+    window.addEventListener('blur', function () { if (quickAltHeld) syncQuickAlt(false); });
+    function instanceFor(id) {
+      if (!id) return null;
+      const e = AS.engine || {}; const list = Array.isArray(e.instances) ? e.instances : [];
+      const item = list.find(function (i) { return i && (i.model_id || i.id) === id; });
+      if (item) return item;
+      // Legacy unmanaged bridges expose one top-level status instead of instances.
+      // Never project that status onto a managed conversation's unloaded model.
+      if (!list.length && e.managed === false && e.ready && e.status && e.modelId === id) return e.status;
+      return null;
+    }
+    function instanceReady(inst) { return !!(inst && inst.ready === true && (!inst.state || inst.state === 'ready')); }
+    function instanceLoading(inst) { return !!(inst && (inst.state === 'loading' || inst.status === 'loading' || inst.loading === true) && !instanceReady(inst)); }
     function openQuickModels() {
       const pop = $('#popRoot'), btn = $('#modelPicker');
       if (!pop || !btn) return;
@@ -631,7 +849,7 @@
       pop.innerHTML = '';
       if (AS.lib && !AS.lib.loaded && !AS.lib.loading) AS.fetchLibrary();
       const r = btn.getBoundingClientRect();
-      const width = Math.min(748, window.innerWidth - 24);const manualDefault = state.prefs.chatManualLoad !== false;
+      const width = Math.min(748, window.innerWidth - 24);const manualDefault = manualPreference(); quickAltHeld = false;
       pop.innerHTML = '<div class="ref-quick-models" role="dialog" aria-label="快速选择模型">' +
           '<div class="qm-search">' + icon('search') +
             '<input id="qmFilter" placeholder="Type to filter models..." aria-label="过滤模型">' +
@@ -644,7 +862,7 @@
           '</div></div>' +
           '<div class="qm-list" id="qmList" role="listbox" aria-label="可用模型"></div>' +
           '<div class="qm-foot"><label class="switch qm-manual-switch"><input type="checkbox" id="qmManual"' + (manualDefault ? ' checked' : '') + '><span></span></label>' +
-            '<label for="qmManual">手动选择模型加载参数</label><span class="qm-alt-hint">（或按住</span><kbd class="kbd">Alt</kbd><span class="qm-alt-hint">）</span></div>' +
+            '<label for="qmManual">手动选择模型加载参数</label><span class="qm-alt-hint">（或按住</span><kbd class="kbd qm-alt-key" aria-pressed="false">Alt</kbd><span class="qm-alt-hint">）</span></div>' +
         '</div>';
       const panel = pop.firstElementChild;
       panel.style.width = width + 'px';
@@ -655,8 +873,14 @@
       $('#qmFilter').addEventListener('input', function () { const cl = $('#qmClear'), f = $('#qmFilter'); if (cl) { const has = !!(f && f.value); cl.title = has ? '清除筛选' : '关闭'; cl.setAttribute('aria-label', cl.title); } paintQuickModels(); });
       $('#qmClear').onclick = function () { const f = $('#qmFilter'); if (f && f.value) { f.value = ''; f.focus(); paintQuickModels(); } else { AS.closeMenus(); } };
       $$('[data-qm-sort]').forEach(function (b) { b.onclick = function () { state.ui.modelSort = b.dataset.qmSort; AS.saveNow(); paintQuickModels(); }; });
-      $('#qmManual').onchange = function () { state.prefs.chatManualLoad = this.checked; AS.saveNow(); };
+      $('#qmManual').onchange = function () { if (quickAltHeld) { syncQuickAlt(true); return; } state.prefs.chatManualLoad = this.checked; AS.saveNow(); syncQuickAlt(false); };
+      syncQuickAlt(false);
       setTimeout(function () { const f = $('#qmFilter'); if (f) f.focus(); }, 20);
+    }
+
+    // Draft/embedding companions stay in the library but are not selectable chat models.
+    function pickerModel(m) {
+      return !!(m && typeof m === 'object' && String(m.type || 'LLM').toLowerCase() === 'llm' && !m.role && m.draft !== true && m.is_draft !== true);
     }
 
     function collectModels() {
@@ -672,15 +896,28 @@
         if (typeof c === 'string') c = c.split(/[,\s]+/);
         return Array.isArray(c) ? c.filter(Boolean).map(String) : [];
       };
-      ((AS.lib && AS.lib.models) || []).forEach(function (m) {
+      ((AS.lib && AS.lib.models) || []).filter(pickerModel).forEach(function (m) {
         const item = { key: 'lib:' + m.id, id: m.id, name: m.name || m.id, quant: m.quantization || '', format: m.format || '', size: m.size_bytes || 0, modified: m.modified || 0, architecture: m.architecture || '', contextMax: m.context_max || 0, type: m.type || 'LLM', configured: !!m.configured, publisher: publisherOf(m), capabilities: capsOf(m), params: m.params || m.parameters || m.parameter_size || '', lib: m, loaded: false };
         list.push(item); byId[m.id] = item;
       });
       ((AS.engine && AS.engine.models) || []).forEach(function (m) {
+        if (!pickerModel(m)) return;
         const hit = byId[m.id];
-        if (hit) { hit.loaded = true; return; }
+        if (hit) { hit.loaded = true; hit.engine = m; return; }
         const item = { key: 'eng:' + m.id, id: m.id, name: m.name || m.id, loaded: true, configured: !!m.configured, quant: m.quantization || '', format: m.format || '', architecture: m.architecture || '', contextMax: m.context_max || m.contextMax || 0, publisher: publisherOf(m), capabilities: capsOf(m), params: m.params || m.parameters || m.parameter_size || '', engine: m, size: Number(m.size_bytes) || 0, modified: 0, type: m.type || 'LLM' };
         list.push(item); byId[m.id] = item;
+      });
+      // Every ready (or loading) managed instance is an independently loaded model.
+      // Older external bridges have no instances array and keep using engine.models above.
+      ((AS.engine && AS.engine.instances) || []).forEach(function (inst) {
+        const id = inst && (inst.model_id || inst.id); if (!id || !pickerModel({ type: inst.type || 'LLM', draft: inst.draft, role: inst.role })) return;
+        let item = byId[id];
+        if (!item) {
+          item = { key: 'eng:' + id, id: id, name: inst.model_name || id, quant: '', format: '', size: 0, modified: 0, architecture: '', contextMax: 0, type: 'LLM', configured: !!inst.configured, publisher: '', capabilities: [], params: '', loaded: false };
+          list.push(item); byId[id] = item;
+        }
+        item.instance = inst;
+        if (inst.ready === true || inst.state === 'ready' || inst.state === 'loading') item.loaded = true;
       });
       return list;
     }
@@ -721,7 +958,8 @@
             return n.toFixed(2).replace(/\.00$/, '') + ' ' + u[at];
           };
           const memory = used != null && total ? '<span class="qm-memory">Memory Consumption: <b>' + esc(memoryBytes(used)) + '</b> <i>/</i> ' + esc(memoryBytes(total)) + '</span>' : '';
-          const pct = engineLoading() ? engineProgress() : null;
+          const loadingInst = ((AS.engine && AS.engine.instances) || []).find(function (i) { return i && i.ready !== true && i.state === 'loading'; });
+          const pct = loadingInst ? instanceProgress(loadingInst) : (engineLoading() ? engineProgress() : null);
           const progress = pct != null ? '<div class="qm-progress" role="progressbar" aria-label="模型加载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' : '';
           loadedEl.innerHTML = progress + '<div class="qm-loaded-head"><span>Currently Loaded (' + loadedShown.length + ')</span>' + memory + '</div>' + loadedShown.map(quickRowHTML).join('');
           $$('[data-qm-key]', loadedEl).forEach(function (row) {
@@ -729,7 +967,15 @@
             row.onclick = select;
             row.onkeydown = function (e) { if (e.target.closest('.qm-eject')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(e); } };
           });
-          $$('.qm-eject', loadedEl).forEach(function (b) { b.onclick = async function (e) { e.stopPropagation(); if (b.disabled) return; b.disabled = true; try { await AS.api('/api/engine/stop', { method: 'POST', body: {} }); AS.toast('已请求卸载模型', 'ok'); AS.refreshEngine(); paintQuickModels(); } catch (err) { AS.toast('卸载失败：' + err.message, 'error'); b.disabled = false; } }; });
+          $$('.qm-eject', loadedEl).forEach(function (b) {
+            const row = b.closest('[data-qm-key]');
+            const target = loadedShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
+            b.onclick = async function (e) {
+              e.stopPropagation(); if (b.disabled || !target) return; b.disabled = true;
+              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('已卸载 ' + target.name, 'ok'); await AS.refreshEngine(true); paintQuickModels(); }
+              catch (err) { AS.toast('卸载失败：' + err.message, 'error'); b.disabled = false; }
+            };
+          });
         }
       }
       if (!shown.length) { listEl.innerHTML = ''; if (!loadedShown.length) {
@@ -751,21 +997,22 @@
 
     function quickEngineSignature() {
       const e = AS.engine || {}, st = e.status || {}, h = st.health || {};
-      return JSON.stringify([!!e.ready, e.loading === true, e.managed === true, e.modelsStale === true, e.modelId || '', e.model || '', e.error || '', e.state || '', (e.models || []).map(function (m) { return m && m.id; }), st.state || '', st.status || '', st.loading === true, st.progress, st.loading_progress, h.progress, st.memory_used_bytes, st.vram_used_bytes, st.memory_total_bytes, st.vram_total_bytes, st.error || '']);
+      return JSON.stringify([!!e.ready, e.loading === true, e.managed === true, e.modelsStale === true, e.modelId || '', e.model || '', e.error || '', e.state || '', (e.models || []).map(function (m) { return m && m.id; }), (e.instances || []).map(function (i) { return i && [i.model_id || i.id, i.state, !!i.ready, i.pid || '', i.progress, i.loading_progress, (i.health || {}).progress]; }), st.state || '', st.status || '', st.loading === true, st.progress, st.loading_progress, h.progress, st.memory_used_bytes, st.vram_used_bytes, st.memory_total_bytes, st.vram_total_bytes, st.error || '']);
     }
     function engineLoading() {
       const st = AS.engine.status || {};
       return st.state === 'loading' || st.loading === true || AS.engine.loading === true;
     }
     // Only real status values: no progress is invented when the backend reports none.
-    function engineProgress() {
-      const st = AS.engine.status || {}, health = st.health || {};
+    function instanceProgress(inst) {
+      const st = inst || {}, health = st.health || {};
       const raw = st.progress != null ? st.progress : (st.loading_progress != null ? st.loading_progress : health.progress);
       if (raw == null || raw === '') return null;
       const n = Number(raw);
       if (!isFinite(n) || n < 0) return null;
       return Math.min(100, Math.round(n <= 1 ? n * 100 : n));
     }
+    function engineProgress() { return instanceProgress(AS.engine.status || {}); }
     function qmSize(n) {
       n = Number(n) || 0; if (n <= 0) return ''; if (n < 1024) return Math.round(n) + ' B';
       const u = ['KB', 'MB', 'GB', 'TB']; let at = -1; do { n /= 1024; at++; } while (n >= 1024 && at < u.length - 1);
@@ -792,38 +1039,66 @@
     }
 
     function quickRowHTML(m) {
-      const active = m.loaded && (state.activeModel === m.id || (!state.activeModel && AS.engine.modelId === m.id) || AS.engine.modelId === m.id);
-      const isLoading = active && engineLoading();
-      const pct = isLoading ? engineProgress() : null;
+      const active = !!(m.loaded && (state.activeModel ? state.activeModel === m.id : AS.engine.modelId === m.id));
+      const isLoading = !!(m.loaded && ((m.instance && m.instance.ready !== true && m.instance.state === 'loading') || (!m.instance && active && engineLoading())));
+      const pct = isLoading ? (m.instance ? instanceProgress(m.instance) : engineProgress()) : null;
       const publisher = m.publisher || '';
       const params = m.params || '';
       const format = m.format ? '<span class="qm-format-chip" title="权重格式">' + esc(m.format) + '</span>' : '';
       const canEject = m.loaded && !isLoading && AS.engine && AS.engine.managed;
+      // A resident row is a runtime object, not an editable library entry. As in the reference,
+      // it exposes identity + the sole lifecycle action Eject; launch/metadata columns belong only
+      // to models that are still available to configure and load.
       return '<div class="qm-row' + (active ? ' active' : '') + (m.loaded ? ' loaded' : '') + '" tabindex="0" role="option" aria-selected="' + (active ? 'true' : 'false') + '" data-qm-key="' + esc(m.key) + '" title="' + esc(m.id) + '">' +
         '<span class="qm-ident"><span class="qm-name">' + esc(m.name) + '</span><span class="qm-meta">' + metaChipsHTML(m) + '</span><span class="qm-caps">' + capChipsHTML(m) + '</span></span>' +
-        '<span class="qm-pub" title="' + esc(publisher) + '">' + esc(publisher) + '</span>' +
-        '<span class="qm-params">' + esc(params) + '</span>' +
-        '<span class="qm-arch">' + (m.architecture ? '<span class="qm-arch-badge">' + esc(m.architecture) + '</span>' : '') + '</span>' +
+        (!m.loaded ? '<span class="qm-pub" title="' + esc(publisher) + '">' + esc(publisher) + '</span>' +
+          '<span class="qm-params">' + esc(params) + '</span>' +
+          '<span class="qm-arch">' + (m.architecture ? '<span class="qm-arch-badge">' + esc(m.architecture) + '</span>' : '') + '</span>' : '') +
         (isLoading ? '<span class="qm-loading">Loading' + (pct != null ? ' ' + pct + '%' : '...') + '</span>' : '') +
         (!m.loaded ? format : '') +
         (m.loaded && !isLoading ? '<button type="button" class="qm-eject"' + (canEject ? '' : ' disabled title="此模型由外部上游管理，无法在此卸载"') + '>' + icon('upload', 'sm') + '<span>Eject</span></button>' : '') +
-        '<span class="qm-size">' + qmSize(m.size) + '</span>' +
-        (!m.loaded ? '<span class="qm-chev">' + icon('chevronright', 'sm') + '</span>' : '') + '</div>';
+        (!m.loaded ? '<span class="qm-size">' + qmSize(m.size) + '</span>' + '<span class="qm-chev">' + icon('chevronright', 'sm') + '</span>' : '') + '</div>';
     }
 
+    function rememberSelectedModel(id) { if (AS.rememberConversationModel) AS.rememberConversationModel(id); else state.activeModel = id; AS.saveNow(); }
+    // Shared by automatic picker choice, the conversation recall capsule and Ctrl+R.
+    // It starts only the requested model; other resident instances stay untouched.
+    async function loadModelForChat(id) {
+      if (!id) return false;
+      let inst = instanceFor(id);
+      if (instanceReady(inst)) { rememberSelectedModel(id); if (AS.updateComposer) AS.updateComposer(); return true; }
+      const libModel = ((AS.lib && AS.lib.models) || []).find(function (m) { return m && m.id === id; }) || { id: id, name: id, type: 'LLM' };
+      if (typeof AS.guardModelLoad === 'function' && !AS.guardModelLoad(libModel)) return false;
+      rememberSelectedModel(id); loadingRequests.add(id); if (AS.updateComposer) AS.updateComposer();
+      try {
+        await AS.api('/api/engine/start', { method: 'POST', body: { wait: false, model_id: id } });
+        await AS.refreshEngine(true);
+        return true;
+      } catch (err) {
+        AS.toast('模型加载未完成：' + ((err && err.message) || err || '引擎未返回就绪状态'), 'error', 5500);
+        try { await AS.refreshEngine(true); } catch (_) {}
+        return false;
+      } finally {
+        loadingRequests.delete(id); if (AS.updateComposer) AS.updateComposer();
+      }
+    }
+    AS.loadModelForChat = loadModelForChat;
     function chooseQuickModel(m, e) {
-      const pref = state.prefs.chatManualLoad;const manual = (pref === undefined ? true : !!pref) || !!(e && e.altKey);
+      const manual = manualPreference() !== (quickAltHeld || !!(e && e.altKey));
       const pop = $('#popRoot'), oldQuick = pop && pop.querySelector('.ref-quick-models');
       if (oldQuick && AS.animateDismiss) AS.animateDismiss(oldQuick, function () { if (pop.querySelector('.ref-quick-models') === oldQuick) pop.replaceChildren(); });
-      if (m.lib) {
-        // Only the configured LLM can be started by the managed engine; never show a load dialog that would start a different model.
-        if (m.lib.type !== 'LLM' || !m.lib.configured) { AS.useLibraryModel(m.lib); return; }
-        if (manual) { openLoadModal(m.lib); return; }
-        AS.useLibraryModel(m.lib); return;
+      // Switching between resident models is immediate. Only an unloaded model needs a load dialog.
+      if (!m.loaded) {
+        if (m.lib) {
+          if (m.lib.type !== 'LLM' || m.lib.role) return;
+          if (manual) { openLoadModal(m.lib); return; }
+          loadModelForChat(m.id); return;
+        }
+        if (manual) { openLoadModal(m.engine || { id: m.id, name: m.name }); return; }
       }
-      if (manual) { openLoadModal(m.engine || { id: m.id, name: m.name }); return; }
-      state.activeModel = m.id; AS.saveNow();
+      rememberSelectedModel(m.id);
       if (AS.updateComposer) AS.updateComposer();
+      if (window.AilaRefChat && window.AilaRefChat.paintQuickModels) window.AilaRefChat.paintQuickModels();
       AS.toast('当前对话模型：' + m.name, 'ok', 1800);
     }
 
@@ -842,7 +1117,30 @@
     AS.openModelMenu = openQuickModels;
 
     /* ---------- load configuration modal (X01) ---------- */
+    let editableLoadTarget = null;
+    // A model can become resident outside this dialog (another tab/client or a background start).
+    // Engine refreshes call this to dismiss a stale editor instead of leaving it editable.
+    function dismissResidentLoadDialog() {
+      if (!editableLoadTarget) return false;
+      const dialog = document.querySelector('#modalRoot .modal.ref-load-modal');
+      if (!dialog) { editableLoadTarget = null; return false; }
+      if (!AS.modelPanel || typeof AS.modelPanel.isLive !== 'function' || !AS.modelPanel.isLive(editableLoadTarget)) return false;
+      editableLoadTarget = null;
+      AS.closeModal();
+      AS.toast('模型已加载，加载参数已锁定；编辑窗口已自动关闭，请卸载后再修改。', 'info', 3800);
+      return true;
+    }
     function openLoadModal(model, draft) {
+      // Lock status comes before the memory guard: a resident model cannot be loaded or edited again,
+      // so asking to reconfigure it must explain the Eject-first rule rather than emit an unrelated warning.
+      // Load parameters are start-up options. Once an instance is resident (or still loading), the
+      // dialog must stay closed: changing these fields cannot reconfigure that running process.
+      // No-argument callers target the current conversation/engine model, so guard those too.
+      const target = model || { id: state.activeModel || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '', name: state.activeModel || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '' };
+      if (AS.modelPanel && typeof AS.modelPanel.isLive === 'function' && AS.modelPanel.isLive(target)) {
+        AS.toast('模型已加载或正在加载，加载参数已锁定；请先卸载模型，再修改加载参数。', 'info', 3800);
+        return false;
+      }
       if (AS.guardModelLoad && !AS.guardModelLoad(model)) return;
       Promise.all([
         AS.api('/api/settings').catch(function (e) { return { __error: e }; }),
@@ -858,9 +1156,22 @@
         return;
       }
       const cfg = cfgRes && !cfgRes.__error ? cfgRes : {};
-      const st = AS.engine.status || {};
+      const instances = (AS.engine && Array.isArray(AS.engine.instances)) ? AS.engine.instances : [];
+      const targetId = (model && (model.id || model.name)) || cfg.model_id || AS.engine.modelId || '';
+      const requested = model || { id: targetId, name: targetId };
+      const thisInstance = targetId && instances.find(function (i) { return i && String(i.model_id || i.id || '') === String(targetId); });
+      const st = thisInstance || AS.engine.status || {};
       const managed = cfg.managed != null ? !!cfg.managed : !!st.managed;
-      const ready = !!AS.engine.ready;
+      const modelLive = !!(AS.modelPanel && typeof AS.modelPanel.isLive === 'function' && AS.modelPanel.isLive(requested)) || !!(thisInstance && (thisInstance.ready === true || thisInstance.state === 'loading')) || (!instances.length && !!AS.engine.ready && (!targetId || String(targetId) === String(AS.engine.modelId || '')));
+      // Recheck after the asynchronous config reads too: an instance may have started meanwhile.
+      // Never leave an editable parameter form open against a live model.
+      if (modelLive) {
+        editableLoadTarget = null;
+        if (typeof AS.closeModal === 'function') AS.closeModal();
+        AS.toast('模型已加载或正在加载，运行参数已锁定；请先卸载模型，再编辑加载参数。', 'info', 3800);
+        return;
+      }
+      editableLoadTarget = requested;
       const settings = (settingsRes && settingsRes.settings) || AS.settings || {};
       const schema = (settingsRes && settingsRes.schema) || {};
       const name = (model && (model.name || model.id)) || cfg.model_id || AS.engine.modelId || ((AS.lib.models.find(function (m) { return m.configured; }) || {}).name) || '本地模型';
@@ -870,12 +1181,21 @@
       const cpu = draft ? draft.cpu : (saved.cpu != null ? saved.cpu : (settings.cpu_threads != null ? settings.cpu_threads : 0));
       const remember = draft ? draft.remember : saved.remember === true;
       const advanced = !!state.prefs.loadAdvanced;
+      const draftPath = cfg.dflash2_model || cfg.dflash_model_dir || '';
+      const draftReady = cfg.dflash2_configured != null ? cfg.dflash2_configured === true : cfg.dflash2_enabled === true;
+      const draftName = draftPath ? String(draftPath).split(/[\\/]/).filter(Boolean).pop() : '';
       const maxCtx = (model && model.context_max) || 0;
-      const mem = { gpu: (model && typeof model.estimated_gpu_bytes === 'number') ? model.estimated_gpu_bytes : (Number.isFinite(st.estimated_gpu_bytes) ? st.estimated_gpu_bytes : null), total: (model && typeof model.estimated_total_bytes === 'number') ? model.estimated_total_bytes : (Number.isFinite(st.estimated_total_bytes) ? st.estimated_total_bytes : null) };
-      const ext = Object.assign({ gpu: 24, evalBatch: 2048, physicalBatch: 512, maxConcurrent: 4, contextCheckpoints: 32, unifiedKV: true, kvGpu: true, keepMemory: true, mmap: true, reasoningBudget: '', ropeFreqBase: 'auto', ropeFreqScale: 'auto', ropeFreqBaseManual: false, ropeFreqScaleManual: false, onDemand: 'auto', seedManual: false, seed: '', speculative: 'off', chatTemplate: 'auto', flashAttention: true, kQuantEnabled: false, kQuantType: '', vQuantEnabled: false, vQuantType: '', llamaOverride: false, llamaArgs: '' }, saved.extras || {});
+      const mem = modelMemoryUsage(model, st);
+      const ext = Object.assign({ gpu: 24, evalBatch: 2048, physicalBatch: 512, maxConcurrent: 4, contextCheckpoints: 32, unifiedKV: true, kvGpu: true, keepMemory: true, mmap: true, reasoningBudget: '', ropeFreqBase: 'auto', ropeFreqScale: 'auto', ropeFreqBaseManual: false, ropeFreqScaleManual: false, onDemand: 'auto', seedManual: false, seed: '', speculative: 'auto', mtpMaxContext: 262144, dflash2Quant: 'nf4', dflash2GpuCodebooks: false, chatTemplate: 'auto', flashAttention: true, kQuantEnabled: false, kQuantType: 'f16', vQuantEnabled: false, vQuantType: 'f16', llamaOverride: false, llamaArgs: '' }, saved.extras || {});
+      // Speculative decoding is executed by the real Aila engine. Its saved launch settings are authoritative; the other advanced rows above remain local UI preferences.
+      ext.speculative = settings.speculative_mode || 'auto';
+      ext.mtpMaxContext = settings.mtp_max_context != null ? settings.mtp_max_context : 262144;
+      ext.dflash2Quant = settings.dflash2_quant || 'nf4';
+      ext.dflash2GpuCodebooks = settings.dflash2_gpu_codebooks === true;
+      ext.kvGpu = settings.kv_cache_gpu !== false;
       const ctxSpec = schema.context_length || { min: 512, max: 1048576 };
       const cpuSpec = schema.cpu_threads || { min: 0, max: 18 };
-      const HELP = { context: '模型上下文窗口上限', gpu: '卸载到 GPU 的层数', cpu: '推理使用的 CPU 线程数', evalBatch: '一次评估的 token 批量', physicalBatch: '物理批处理大小', maxConcurrent: '最大并发预测数', unifiedKV: '统一 KV 缓存（实验性）', contextCheckpoints: '上下文检查点数量', reasoningBudget: '推理预算提示消息', ropeFreqBase: '默认自动；勾选后可手动覆盖', ropeFreqScale: '默认自动；勾选后可手动覆盖', kvGpu: '把 KV 缓存放在 GPU 显存', keepMemory: '加载后不释放模型内存', mmap: '使用内存映射读取权重', seed: '固定随机种子；关闭时每次随机', speculative: '投机解码开关', chatTemplate: '聊天模板；仅保存在本机', flashAttention: '快速注意力实现', kQuant: 'K 缓存量化类型（实验性）', vQuant: 'V 缓存量化类型（实验性）' };
+      const HELP = { context: '模型上下文窗口上限', gpu: '卸载到 GPU 的层数', cpu: '推理使用的 CPU 线程数', evalBatch: '一次评估的 token 批量', physicalBatch: '物理批处理大小', maxConcurrent: '最大并发预测数', unifiedKV: '统一 KV 缓存（实验性）', contextCheckpoints: '上下文检查点数量', reasoningBudget: '推理预算提示消息', ropeFreqBase: '默认自动；勾选后可手动覆盖', ropeFreqScale: '默认自动；勾选后可手动覆盖', kvGpu: '开启时要求 KV 缓存常驻显存；关闭时允许 Aila 将长上下文 KV 流式卸载到主机内存。下次加载模型时生效', keepMemory: '加载后不释放模型内存', mmap: '使用内存映射读取权重', seed: '固定随机种子；关闭时每次随机', speculative: 'Aila 引擎启动时的投机解码方式', mtpMaxContext: '内置 MTP 跟踪的最大上下文长度', chatTemplate: '聊天模板；仅保存在本机', flashAttention: '快速注意力实现', kQuant: 'K 缓存量化类型（实验性）', vQuant: 'V 缓存量化类型（实验性）' };
       const withHelp = function (id, label) { return label + (HELP[id] ? ' <span class="lm-help" title="' + HELP[id] + '">?</span>' : ''); };
       const fieldNum = function (id, label, val, min, max) {
         return '<div class="lm-field"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><input class="lm-num" id="lm-' + id + '" data-lm-extra="' + id + '" type="number" min="' + min + '" max="' + max + '" value="' + esc(val) + '"></div></div>';
@@ -890,17 +1210,49 @@
         return '<div class="lm-field lm-rope-row"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><input class="lm-mini-check" id="lm-' + id + 'Manual" data-lm-toggle="' + id + 'Manual" type="checkbox"' + (ext[id + 'Manual'] ? ' checked' : '') + '><span class="grow"></span><span class="lm-rope-state">自动</span></div><input class="lm-text-input lm-rope-val" id="lm-' + id + '" data-lm-extra="' + id + '" type="text" placeholder="auto" value="' + esc(ext[id]) + '"' + (ext[id + 'Manual'] ? '' : ' hidden') + '></div>';
       };
       const CHAT_TEMPLATES = [['auto', 'Auto'], ['chatml', 'ChatML'], ['llama3', 'Llama 3'], ['mistral', 'Mistral'], ['qwen', 'Qwen'], ['gemma', 'Gemma']];
-      const QUANT_TYPES = [['', 'Experimental'], ['f16', 'F16'], ['q8_0', 'Q8_0'], ['q4_0', 'Q4_0'], ['q4_1', 'Q4_1'], ['q5_0', 'Q5_0'], ['q5_1', 'Q5_1']];
+      // Effective KV cache types shown by the reference selector. Older local entries may contain '' or the name in a different case.
+      const QUANT_TYPES = [['f32', 'F32'], ['f16', 'F16'], ['q8_0', 'Q8_0'], ['q4_0', 'Q4_0'], ['q4_1', 'Q4_1'], ['iq4_nl', 'IQ4_NL'], ['q5_0', 'Q5_0'], ['q5_1', 'Q5_1']];
+      const quantType = function (value) { const key = String(value == null ? '' : value).toLowerCase(); return QUANT_TYPES.some(function (o) { return o[0] === key; }) ? key : 'f16'; };
       const fieldSelect = function (id, label, val, options) {
         return '<div class="lm-field"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><select class="lm-select-live lm-select-sm" id="lm-' + id + '" data-lm-extra="' + id + '">' + options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div></div>';
+      };
+      const fieldSpeculative = function () {
+        const modes = [
+          ['auto', 'Auto'],
+          ['off', 'Off'],
+          ['mtp', 'MTP'],
+          ['__draft_unavailable', 'Draft model（Aila 暂不支持）', true],
+          ['dflash2', 'DFlash 2'],
+          ['__dspark_unavailable', 'DSpark（Aila 暂不支持）', true]
+        ];
+        const draftOptions = draftReady && draftPath
+          ? '<option value="' + esc(draftPath) + '" selected>' + esc(draftName || 'DFlash 2 draft') + '</option>'
+          : '<option value="">Choose draft model…</option>';
+        const warning = draftReady ? '' : 'Select a draft model to use DFlash 2 speculation. 请先在 Runtime 设置中配置 DFlash 2 草稿模型。';
+        const quantOptions = [['nf4', 'NF4 (default)'], ['q2', 'Q2'], ['q1', 'Q1'], ['q3', 'Q3'], ['bf16', 'BF16']];
+        return '<div class="lm-field lm-spec-field" id="lmSpecField">' +
+          '<div class="lm-field-head"><label for="lm-speculative">' + withHelp('speculative', 'Speculative Decoding') + '</label>' +
+            '<select class="lm-select-live lm-select-sm lm-spec-select" id="lm-speculative" data-lm-extra="speculative">' + modes.map(function (m) { return '<option value="' + esc(m[0]) + '"' + (String(ext.speculative) === String(m[0]) ? ' selected' : '') + (m[2] ? ' disabled' : '') + '>' + esc(m[1]) + '</option>'; }).join('') + '</select></div>' +
+          '<div class="lm-spec-details">' +
+            '<div class="lm-spec-note" data-spec-only="auto">' + (draftReady ? 'Auto：使用 Aila 默认策略；已配置 DFlash 2 草稿模型。' : 'Auto：使用 Aila 默认策略；未配置外部草稿模型时尝试模型内置 MTP。') + '</div>' +
+            '<div class="lm-spec-note" data-spec-only="off">关闭投机解码，使用标准逐 token 解码（--no-mtp）。</div>' +
+            '<div class="lm-spec-group" data-spec-only="mtp"><div class="lm-field lm-spec-number"><div class="lm-field-head"><label for="lm-mtpMaxContext">MTP Max Context ' + (HELP.mtpMaxContext ? '<span class="lm-help" title="' + HELP.mtpMaxContext + '">?</span>' : '') + '</label><input class="lm-num" id="lm-mtpMaxContext" data-lm-extra="mtpMaxContext" type="number" min="2" max="1048576" step="1024" value="' + esc(ext.mtpMaxContext) + '"></div></div><div class="lm-spec-hint">原生 MTP 草稿解码；仅模型本身支持 MTP 时生效。</div></div>' +
+            '<div class="lm-spec-group" data-spec-only="dflash2">' +
+              '<div class="lm-spec-warning" id="lmDraftWarning" role="alert"' + (draftReady ? ' hidden' : '') + '>' + icon('alert', 'sm') + '<span>' + esc(warning) + '</span></div>' +
+              '<div class="lm-field lm-draft-row"><div class="lm-field-head"><label for="lmDraftModel">Choose draft model</label><select class="lm-select-live lm-draft-select" id="lmDraftModel" aria-label="Choose draft model"' + (draftReady ? '' : ' disabled') + '>' + draftOptions + '</select></div></div>' +
+              '<div class="lm-field lm-spec-quant"><div class="lm-field-head"><label for="lm-dflash2Quant">DFlash 2 Draft Precision <span class="lm-help" title="外部 DFlash 2 草稿模型权重精度">?</span></label><select class="lm-select-live lm-spec-select" id="lm-dflash2Quant" data-lm-extra="dflash2Quant">' + quantOptions.map(function (o) { return '<option value="' + o[0] + '"' + (String(ext.dflash2Quant) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>' +
+              '<div class="lm-field lm-toggle-row"><div class="lm-field-head"><label for="lm-dflash2GpuCodebooks">DFlash 2 GPU Codebooks <span class="lm-help" title="把 DFlash 2 选择器码本放在显存；关闭时放在主机内存">?</span></label><label class="lm-demo-switch"><input id="lm-dflash2GpuCodebooks" data-lm-toggle="dflash2GpuCodebooks" type="checkbox"' + (ext.dflash2GpuCodebooks ? ' checked' : '') + '><span></span></label></div></div>' +
+              '<div class="lm-spec-hint">外部 DFlash 2 草稿由 Aila 原生执行；Max/Min draft tokens 与 Draft probability 不适用于此引擎。</div>' +
+            '</div>' +
+          '</div></div>';
       };
       const fieldSeed = function () {
         const manual = !!ext.seedManual;
         return '<div class="lm-field lm-seed-row"><div class="lm-field-head"><label for="lm-seedManual">' + withHelp('seed', '种子') + '</label><input class="lm-mini-check" id="lm-seedManual" data-lm-toggle="seedManual" type="checkbox"' + (manual ? ' checked' : '') + '><span class="grow"></span><input class="lm-num lm-seed-val" id="lm-seed" data-lm-extra="seed" type="number" min="0" max="4294967295" step="1" value="' + esc(ext.seed) + '" aria-label="随机种子值"' + (manual ? '' : ' hidden') + '><span class="lm-seed-random" id="lm-seedRandom"' + (manual ? ' hidden' : '') + '>随机种子</span></div></div>';
       };
       const fieldQuant = function (id, label) {
-        const on = !!ext[id + 'Enabled'];
-        return '<div class="lm-field lm-quant-row"><div class="lm-field-head"><label for="lm-' + id + 'Enabled">' + withHelp(id, label) + '</label><input class="lm-mini-check" id="lm-' + id + 'Enabled" data-lm-toggle="' + id + 'Enabled" type="checkbox"' + (on ? ' checked' : '') + '><select class="lm-quant-select" id="lm-' + id + 'Type" data-lm-extra="' + id + 'Type" aria-label="' + esc(label) + '"' + (on ? '' : ' disabled') + '>' + QUANT_TYPES.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(ext[id + 'Type'] || '') === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select><span class="grow"></span></div></div>';
+        const on = !!ext[id + 'Enabled'], current = quantType(ext[id + 'Type']);
+        return '<div class="lm-field lm-quant-row' + (on ? ' is-enabled' : '') + '"><div class="lm-field-head"><label for="lm-' + id + 'Enabled">' + withHelp(id, label) + '</label><input class="lm-mini-check lm-quant-check" id="lm-' + id + 'Enabled" data-lm-toggle="' + id + 'Enabled" type="checkbox"' + (on ? ' checked' : '') + '><span class="lm-quant-badge">Experimental</span><span class="grow"></span><button type="button" class="lm-row-btn lm-quant-reset" id="lm-' + id + 'Reset" title="恢复默认 F16" aria-label="' + esc(label + '恢复默认 F16') + '"' + (on ? '' : ' hidden') + '>' + icon('trash', 'sm') + '</button><select class="lm-quant-select" id="lm-' + id + 'Type" data-lm-extra="' + id + 'Type" aria-label="' + esc(label) + '"' + (on ? '' : ' disabled') + '>' + QUANT_TYPES.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (current === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div></div>';
       };
       const fieldTemplate = function () {
         const current = ext.chatTemplate || 'auto';
@@ -923,19 +1275,21 @@
         fieldToggle('mmap', '尝试 mmap()') +
         '<div class="lm-field"><div class="lm-field-head"><label for="lmOnDemand">On-Demand Tensor Loading</label><select class="lm-select-live lm-select-sm" id="lmOnDemand" data-lm-extra="onDemand"><option value="auto"' + (ext.onDemand === 'auto' ? ' selected' : '') + '>Auto</option><option value="on"' + (ext.onDemand === 'on' ? ' selected' : '') + '>On</option><option value="off"' + (ext.onDemand === 'off' ? ' selected' : '') + '>Off</option></select></div></div>' +
         fieldSeed() +
-        fieldSelect('speculative', 'Speculative Decoding', ext.speculative, [['off', 'Off'], ['on', 'On']]) +
+        fieldSpeculative() +
         fieldTemplate() +
         fieldToggle('flashAttention', '快速注意力') +
         fieldQuant('kQuant', 'K 缓存量化类型') +
         fieldQuant('vQuant', 'V 缓存量化类型') +
+        '<div class="lm-quant-warning" role="note">KV 缓存量化是一项实验性功能，可能会导致某些模型出现问题。V 缓存量化必须启用 Flash Attention。如果遇到问题，请将默认值设为 F16。</div>' +
         '<div class="lm-field lm-override-row"><div class="lm-field-head"><label for="lm-llamaOverride">llama.cpp Arguments Override</label><label class="lm-demo-switch"><input id="lm-llamaOverride" data-lm-toggle="llamaOverride" type="checkbox"' + (ext.llamaOverride ? ' checked' : '') + '><span></span></label></div><input class="lm-text-input lm-override-args" id="lm-llamaArgs" data-lm-extra="llamaArgs" type="text" placeholder="--arg value" value="' + esc(ext.llamaArgs) + '" aria-label="llama.cpp arguments"' + (ext.llamaOverride ? '' : ' hidden') + '></div>' +
         '</div>';
+
       AS.openModal(
         '<div class="lm-head"><button class="icon-btn" id="lmBack" title="返回快速选择" aria-label="返回">' + icon('chevronleft') + '</button>' +
           '<h2>' + esc(name) + '</h2>' +
           '</div>' +
         '<div class="lm-body">' +
-          '<div class="lm-mem"><div class="lm-mem-title"><span>Estimated Memory Usage</span><span class="lm-beta">Beta</span><span class="grow"></span><span class="lm-mem-vals"><span>GPU <b>' + (mem.gpu != null ? esc(AS.bytes(mem.gpu)) : '不可用') + '</b></span><span>Total <b>' + (mem.total != null ? esc(AS.bytes(mem.total)) : '不可用') + '</b></span></span></div>' +
+          '<div class="lm-mem"><div class="lm-mem-title"><span>Estimated Memory Usage</span><span class="lm-beta">Beta</span><span class="grow"></span>' + ((mem.gpu == null && mem.total == null) ? '<span class="lm-mem-unavailable">Memory estimate unavailable for this model</span>' : '<span class="lm-mem-vals"><span>GPU <b>' + (mem.gpu != null ? esc(AS.bytes(mem.gpu)) : '不可用') + '</b></span><span>Total <b>' + (mem.total != null ? esc(AS.bytes(mem.total)) : '不可用') + '</b></span></span>') + '</div>' +
             '</div>' +
           '<div class="lm-field"><div class="lm-field-head"><label for="lmContext">上下文长度 <span class="lm-help" title="模型上下文窗口上限">?</span></label><input class="lm-num" id="lmContext" type="number" min="' + esc(ctxSpec.min || 512) + '" max="' + esc(ctxSpec.max || 1048576) + '" step="256" value="' + esc(ctx) + '"></div>' +
             '<div class="lm-hint">' + (maxCtx ? '模型支持最多 <span class="lm-inline-value">' + esc(maxCtx) + '</span> 个 token' : '受管引擎下次启动时使用此值') + '</div>' +
@@ -950,7 +1304,7 @@
           '<label class="lm-check"><input type="checkbox" id="lmRemember"' + (remember ? ' checked' : '') + '><span>Remember settings for <span class="lm-inline-value">' + esc(name) + '</span></span></label>' +
           '<span class="grow"></span>' +
           '<button class="btn" data-x>取消</button>' +
-          (!managed ? '' : (ready ? '<button class="btn outline" id="lmUnload">卸载模型</button>' : '<button class="btn primary" id="lmLoad">加载模型 <span class="kbd-in-btn">Ctrl+Enter</span></button>')) +
+          (!managed ? '' : ((modelLive ? '<button class="btn outline" id="lmUnload">卸载模型</button>' : '') + (!modelLive ? '<button class="btn primary" id="lmLoad">加载模型 <span class="kbd-in-btn">Ctrl+Enter</span></button>' : ''))) +
           '<label class="lm-check lm-advanced-check"><input type="checkbox" id="lmAdvanced"' + (advanced ? ' checked' : '') + '><span>Show advanced settings</span></label>' +
         '</div>', { cls: 'ref-load-modal' }
       );
@@ -976,6 +1330,17 @@
       }
       const modalRoot = $('#modalRoot') || document;
       $$('[data-lm-extra],[data-lm-toggle]', modalRoot).forEach(function (el) { el.addEventListener('change', saveExtras); });
+      const specSel = $('#lm-speculative'), specField = $('#lmSpecField');
+      if (specSel && specField) {
+        const syncSpec = function () {
+          const mode = specSel.value;
+          specField.dataset.speculativeMode = mode;
+          $$('[data-spec-only]', specField).forEach(function (el) { el.hidden = el.dataset.specOnly !== mode; });
+          const warn = $('#lmDraftWarning', specField); if (warn) warn.hidden = draftReady || mode !== 'dflash2';
+        };
+        specSel.addEventListener('change', syncSpec);
+        syncSpec();
+      }
       $$('.lm-rope-row', $('#modalRoot') || document).forEach(function (row) {
         const cb = row.querySelector('.lm-mini-check'), val = row.querySelector('.lm-rope-val'), st = row.querySelector('.lm-rope-state');
         const sync = function () { if (val) val.hidden = !(cb && cb.checked); if (st) st.textContent = cb && cb.checked ? '手动' : '自动'; };
@@ -989,10 +1354,11 @@
         seedCb.addEventListener('change', syncSeed);
         syncSeed();
       }
-      [['kQuant'], ['vQuant']].forEach(function (pair) {
-        const cb = $('#lm-' + pair[0] + 'Enabled'), sel = $('#lm-' + pair[0] + 'Type');
+      ['kQuant', 'vQuant'].forEach(function (id) {
+        const cb = $('#lm-' + id + 'Enabled'), sel = $('#lm-' + id + 'Type'), reset = $('#lm-' + id + 'Reset'), row = cb && cb.closest('.lm-quant-row');
         if (!cb || !sel) return;
-        const syncQuant = function () { sel.disabled = !cb.checked; };
+        const syncQuant = function () { sel.disabled = !cb.checked; if (row) row.classList.toggle('is-enabled', cb.checked); if (reset) reset.hidden = !cb.checked; };
+        if (reset) reset.addEventListener('click', function () { sel.value = 'f16'; sel.dispatchEvent(new Event('change', { bubbles: true })); });
         cb.addEventListener('change', syncQuant);
         syncQuant();
       });
@@ -1020,7 +1386,24 @@
         const c = Number(num.value), t = Number(cpuEl.value);
         if (!isFinite(c) || c < (ctxSpec.min || 512) || c > (ctxSpec.max || 1048576)) { AS.toast('上下文长度范围：' + (ctxSpec.min || 512) + ' – ' + (ctxSpec.max || 1048576), 'warn'); return null; }
         if (!isFinite(t) || t < (cpuSpec.min || 0) || t > (cpuSpec.max || 18)) { AS.toast('CPU 线程范围：' + (cpuSpec.min || 0) + ' – ' + (cpuSpec.max || 18), 'warn'); return null; }
-        return { context: Math.round(c), cpu: Math.round(t) };
+        const mode = specSel ? specSel.value : (settings.speculative_mode || 'auto');
+        if (['auto', 'off', 'mtp', 'dflash2'].indexOf(mode) < 0) { AS.toast('请选择 Aila 支持的投机解码方式', 'warn'); return null; }
+        const kvEl = $('#lm-kvGpu');
+        const launch = { speculative_mode: mode, kv_cache_gpu: kvEl ? !!kvEl.checked : ext.kvGpu === true };
+        if (mode === 'mtp') {
+          const mtpEl = $('#lm-mtpMaxContext'), mtp = Number(mtpEl && mtpEl.value);
+          if (!Number.isInteger(mtp) || mtp < 2 || mtp > 1048576) { AS.toast('MTP Max Context 范围：2 – 1048576', 'warn'); return null; }
+          launch.mtp_max_context = mtp;
+        }
+        if (mode === 'dflash2') {
+          if (!draftReady) { AS.toast('DFlash 2 草稿模型未就绪，请先在 Runtime 设置中配置有效的草稿模型。', 'warn', 5000); return null; }
+          const quantEl = $('#lm-dflash2Quant'), quant = quantEl ? quantEl.value : 'nf4';
+          if (['nf4', 'q2', 'q1', 'q3', 'bf16'].indexOf(quant) < 0) { AS.toast('请选择 Aila 支持的 DFlash 2 草稿精度', 'warn'); return null; }
+          const codeEl = $('#lm-dflash2GpuCodebooks');
+          launch.dflash2_quant = quant;
+          launch.dflash2_gpu_codebooks = !!(codeEl && codeEl.checked);
+        }
+        return Object.assign({ context: Math.round(c), cpu: Math.round(t) }, launch);
       }
       const loadBtn = $('#lmLoad');
       if (loadBtn) loadBtn.onclick = async function () {
@@ -1029,17 +1412,28 @@
         if (rememberEl && rememberEl.checked) state.ui.loadConfigs[key] = Object.assign({}, state.ui.loadConfigs[key] || {}, { context: values.context, cpu: values.cpu, remember: true });
         state.params.context_length = values.context; state.params.cpuThreads = values.cpu; AS.saveNow();
         loadBtn.disabled = true; loadBtn.textContent = '正在保存…';
+        const modelId = (model && (model.id || model.name)) || cfg.model_id;
         try {
-          await AS.api('/api/settings', { method: 'PUT', body: { context_length: values.context, cpu_threads: values.cpu } });
-          await AS.api('/api/engine/start', { method: 'POST', body: { wait: false } });
-          AS.closeModal(); AS.toast('已请求加载模型，引擎正在启动…', 'ok'); AS.refreshEngine(); AS.refreshLogs();
-        } catch (e) { AS.toast('加载失败：' + e.message, 'error', 5000); loadBtn.disabled = false; loadBtn.textContent = '加载模型'; }
+          const saveBody = { context_length: values.context, cpu_threads: values.cpu, speculative_mode: values.speculative_mode };
+          saveBody.kv_cache_gpu = values.kv_cache_gpu;
+          if (values.speculative_mode === 'mtp') saveBody.mtp_max_context = values.mtp_max_context;
+          if (values.speculative_mode === 'dflash2') { saveBody.dflash2_quant = values.dflash2_quant; saveBody.dflash2_gpu_codebooks = values.dflash2_gpu_codebooks; }
+          await AS.api('/api/settings', { method: 'PUT', body: saveBody });
+          loadBtn.textContent = '正在加载模型…';
+          // Loading another model creates another independent instance. Existing models stay resident until ejected individually.
+          await AS.api('/api/engine/start', { method: 'POST', body: { wait: false, model_id: modelId } });
+          rememberSelectedModel(modelId); if (AS.updateComposer) AS.updateComposer();
+          AS.closeModal(); AS.toast('已请求加载 ' + (name || modelId) + '，已加载的其他模型会继续保持。', 'ok', 3200); AS.refreshEngine(true); AS.refreshLogs();
+        } catch (e) {
+          AS.toast('加载失败：' + e.message, 'error', 5500);
+          loadBtn.disabled = false; loadBtn.textContent = '加载模型';
+        }
       };
       const unload = $('#lmUnload');
       if (unload) unload.onclick = async function () {
         if (!await AS.confirm('卸载模型', '将停止由 Aila Studio 启动的引擎进程并释放显存。', '卸载')) return;
         unload.disabled = true;
-        try { await AS.api('/api/engine/stop', { method: 'POST', body: {} }); AS.toast('已请求卸载模型', 'ok'); AS.closeModal(); AS.refreshEngine(); AS.refreshLogs(); }
+        try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: modelId } }); AS.toast('已卸载 ' + (name || modelId), 'ok'); AS.closeModal(); await AS.refreshEngine(true); AS.refreshLogs(); }
         catch (e) { AS.toast('卸载失败：' + e.message, 'error'); unload.disabled = false; }
       };
       if (NS._loadKeyHandler) document.removeEventListener('keydown', NS._loadKeyHandler);
@@ -1073,8 +1467,10 @@
     });
     NS.openLoadModal = openLoadModal;
     NS.openQuickModels = openQuickModels;
+    NS.paintQuickModels = paintQuickModels;
     NS.openIntegrations = toggleIntegrations;
-    NS.getState = function () { return { split: splitSide(), newWindowOpen: !!paneConversation(), newWindowId: state.ui.chatSplitId || null, paramsOpen: !!state.ui.paramsOpen, manualLoad: !!state.prefs.chatManualLoad, sort: state.ui.modelSort }; };
+    NS.getState = function () { return { split: splitSide(), newWindowOpen: !!paneConversation(), newWindowId: state.ui.chatSplitId || null, paramsOpen: !!state.ui.paramsOpen, manualLoad: manualPreference(), manualEffective: manualPreference() !== quickAltHeld, altHeld: quickAltHeld, sort: state.ui.modelSort }; };
+    if (AS.restoreConversationModel) AS.restoreConversationModel(AS.current());
     AS.renderSidebar();
     if (state.view === 'chat') AS.renderChat();
     paintMeta();

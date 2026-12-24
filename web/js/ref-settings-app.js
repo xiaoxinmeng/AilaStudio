@@ -19,8 +19,8 @@
 
   /* ---------- extra persisted preferences (kept inside state.prefs so loadState keeps them) ---------- */
   const EXTRA_PREFS = {
-    singleEmptyChat: true, unloadBeforeLoad: true, trashChats: true, dblclickEditMsg: false,
-    showTokenCount: false, alwaysShowPromptTemplate: false, dblclickRename: true,
+    singleEmptyChat: true, unloadBeforeLoad: false, trashChats: true, dblclickEditMsg: false,
+    showTokenCount: false, dblclickRename: true,
     sidebarSort: 'created', sidebarSortDir: 'desc', enterToSend: true,
     ctrlRRegenerate: false, autoNaming: 'off', toolAllowlist: []
   };
@@ -71,14 +71,22 @@
   // Keep the wrappers as named functions so installSettingsWrappers can bind
   // them to the final implementations after boot, without stacking listeners.
   const settingsOpenModelMenu = function () {
-    if (state.prefs.alwaysLoader && AS.openLoadModal) { AS.openLoadModal(); return; }
+    if (state.prefs.alwaysLoader && AS.openLoadModal) {
+      const eng = AS.engine || {}, candidate = state.activeModel || eng.modelId || '';
+      const resident = !!candidate && AS.modelPanel && typeof AS.modelPanel.isLive === 'function' && AS.modelPanel.isLive({ id: candidate, name: candidate });
+      // A resident model has no editable loader. Fall back to the normal picker so the user can
+      // select another model or Eject this one instead of opening a dead-end toast on every click.
+      if (!resident) { AS.openLoadModal(); return; }
+    }
     return orig.openModelMenu.apply(this, arguments);
   };
   const settingsNewChat = function () {
     if (state.prefs.singleEmptyChat) {
       const empty = state.conversations.find(function (c) { return c && !c.messages.length; });
       if (empty) {
-        state.currentId = empty.id; AS._draft = ''; AS.saveNow(); AS.renderSidebar(); AS.showView('chat');
+        const eng = AS.engine || {}; const activeReady = state.activeModel && eng.ready && Array.isArray(eng.models) && eng.models.some(function (m) { return m && m.id === state.activeModel; });
+        if (!empty.model && activeReady) empty.model = state.activeModel;
+        state.currentId = empty.id; if (AS.restoreConversationModel) AS.restoreConversationModel(empty); AS._draft = ''; AS.saveNow(); AS.renderSidebar(); AS.showView('chat');
         const ta = $('#prompt'); if (ta) ta.focus();
         return;
       }
@@ -205,7 +213,11 @@
     const target = page || S.page || 'general';
     if ($('#settingsBody')) { route(target); return; }
     S.page = target; S.saveMsg = '';
-    AS.openModal(shellHTML(), { cls: 'settings-modal ref-settings-modal' });
+    // Mouse activation can occasionally leave focus on <body> after a sidebar repaint.
+    // Preserve the real trigger when there is one and otherwise name the gear explicitly.
+    const focused = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    const opener = focused || document.getElementById('sideSettings') || null;
+    AS.openModal(shellHTML(), { cls: 'settings-modal ref-settings-modal', returnFocus: opener });
     const back = $('#modalRoot .modal-backdrop'); if (back) back.classList.add('ref-set-backdrop');
     bindShell();
     AS.paintSettings(true);
@@ -352,7 +364,7 @@
       return;
     }
     AS.saveNow(); AS.applyPrefs();
-    if (state.view === 'chat' && ['bubble', 'view', 'genInfo', 'reasoningDefaultOpen', 'developerMode'].indexOf(key) >= 0) {
+    if (state.view === 'chat' && ['bubble', 'view', 'genInfo', 'reasoningDefaultOpen', 'developerMode', 'showDebugBlocks'].indexOf(key) >= 0) {
       const ta = $('#prompt'); if (ta) AS._draft = ta.value;
       if (AS.renderChat) AS.renderChat();
     }
@@ -416,20 +428,21 @@
           '<button type="button" class="ref-btn" data-act="check-update"' + ((!hasRepo || S.checking) ? ' disabled title="' + esc(hasRepo ? t('settings.general.checkingTitle') : t('settings.general.noSourceTitle')) + '"' : '') + '>' + icon('refresh', 'sm') + esc(S.checking ? t('settings.general.checking') : t('settings.general.checkUpdate')) + '</button>' +
           '<button type="button" class="ref-channel" data-act="open-adv" title="' + esc(t('settings.general.channelTip')) + '">GitHub · ' + esc(branch) + icon('chevrondown', 'sm') + '</button>'
         )
-      ) + updateStatusHTML()
+      ) + updateStatusHTML() + (S.advOpen ? updateAdvancedHTML() : '')
     ) +
     section(esc(t('settings.general.section.ui')),
       card(row(esc(t('settings.general.language')), selectFor('language', langs.map(function (l) { return [l.id, l.label]; }), { label: t('settings.general.languageAria') }), { desc: esc(t('settings.general.languageDesc')) }))
     ) +
     section(esc(t('settings.general.section.general')),
       card(
-        row(esc(t('settings.general.startupDownloads')), switchFor('startupDownloads', t('settings.general.startupDownloads'))) +
+        row(esc(t('settings.general.openDownloads')), switchFor('openDownloadsOnStart', t('settings.general.openDownloads'))) +
         row(esc(t('settings.general.alwaysLoader')), switchFor('alwaysLoader', t('settings.general.alwaysLoader')), { desc: esc(t('settings.general.alwaysLoaderDesc')) }) +
         row(esc(t('settings.general.showFilenames')), switchFor('showFilenames', t('settings.general.showFilenamesSwitch'))) +
+        row(esc(t('settings.general.hfProxy')), switchFor('hfProxy', t('settings.general.hfProxy')), { desc: esc(t('settings.general.hfProxyDesc')) }) +
         row(esc(t('settings.general.confirmPreset')), switchFor('confirmPreset', t('settings.general.confirmPreset')), { desc: esc(t('settings.general.confirmPresetDesc')) })
       )
     ) +
-    updateAdvancedHTML();
+    (window.AilaGeneralSettings ? window.AilaGeneralSettings.render() : '');
   }
   function updateStatusHTML() {
     const cfg = S.update || {};
@@ -478,7 +491,7 @@
   }
   function updateAdvancedHTML() {
     const cfg = S.update || {};
-    return '<details class="ref-adv" id="advUpdate"><summary>' + icon('git', 'sm') + esc(t('settings.update.advanced')) + '</summary><div class="ref-adv-body">' +
+    return '<details class="ref-adv" id="advUpdate" open><summary>' + icon('git', 'sm') + esc(t('settings.update.advanced')) + '</summary><div class="ref-adv-body">' +
       '<div><label for="updRepo">' + esc(t('settings.update.repoLabel')) + '</label><input class="app-input" id="updRepo" placeholder="https://github.com/OWNER/REPO" value="' + esc(cfg.repo_url || '') + '"></div>' +
       '<div class="ref-adv-grid"><div><label for="updBranch">' + esc(t('settings.update.branchLabel')) + '</label><input class="app-input" id="updBranch" placeholder="main" value="' + esc(cfg.branch || 'main') + '"></div><div><label for="updSource">' + esc(t('settings.update.sourceDirLabel')) + '</label><input class="app-input" id="updSource" placeholder="' + esc(cfg.source_dir || 'data/update-src') + '" value="' + esc(cfg.source_dir || '') + '"></div></div>' +
       '<div class="ref-adv-actions"><button type="button" class="ref-btn primary" data-act="save-update-cfg">' + esc(t('settings.update.saveSource')) + '</button><span class="ref-hint">' + esc(t('settings.update.advancedHint')) + '</span></div>' +
@@ -511,7 +524,7 @@
   }
   function bindGeneral(root) {
     $$('[data-act="check-update"]', root).forEach(function (b) { b.onclick = checkUpdate; });
-    $$('[data-act="open-adv"]', root).forEach(function (b) { b.onclick = function () { const d = $('#advUpdate', root); if (d) { d.open = true; d.scrollIntoView({ block: 'nearest' }); } }; });
+    $$('[data-act="open-adv"]', root).forEach(function (b) { b.onclick = function () { S.advOpen = true; AS.paintSettings(true); const d = document.getElementById('advUpdate'); if (d) { d.open = true; d.scrollIntoView({ block: 'nearest' }); } }; });
     $$('[data-act="toggle-notes"]', root).forEach(function (b) { b.onclick = function () { S.notesOpen = !S.notesOpen; AS.paintSettings(true); }; });
     $$('[data-act="apply-update"]', root).forEach(function (b) { b.onclick = function () {
       S.updateConfirm = true; S.message = ''; AS.paintSettings(true);
@@ -523,6 +536,7 @@
       const apply = $('[data-act="apply-update"]'); if (apply) apply.focus({ preventScroll: true });
     }; });
     $$('[data-act="save-update-cfg"]', root).forEach(function (b) { b.onclick = saveUpdateConfig; });
+    if (window.AilaGeneralSettings) window.AilaGeneralSettings.bind(root);
   }
 
   /* ---------- Appearance ---------- */
@@ -578,17 +592,11 @@
     section(esc(t('settings.developer.section.localServer')),
       card(row(esc(t('settings.developer.localServer')) + ' <span class="ref-q" title="' + esc(t('settings.developer.localServerTip')) + '">?</span>', '<label class="switch ref-switch"><input type="checkbox" id="setServerEnabled"' + ((AS.server || {}).enabled === false ? '' : ' checked') + ' aria-label="' + esc(t('settings.developer.localServerAria')) + '"><span></span></label>', { desc: esc(t('settings.developer.localServerDesc')) }))
     ) +
-    section(esc(t('settings.developer.section.runtime')),
-      card(
-        row(esc(t('settings.developer.engineState')), '<span class="badge ' + engCls + '">' + esc(engLabel) + '</span><button type="button" class="ref-reset" data-act="refresh-engine" title="' + esc(t('settings.developer.refreshEngine')) + '" aria-label="' + esc(t('settings.developer.refreshEngine')) + '">' + icon('refresh', 'sm') + '</button>', { desc: esc(t('settings.developer.engineAddress')) + ' <code class="ref-code">' + esc(engineUrl) + '</code>' }) +
-        row(esc(t('settings.developer.localApi')), '<code class="ref-code">' + esc(base || t('settings.developer.serviceDown')) + '</code>' + (base ? '<button type="button" class="ref-btn" data-act="copy-api">' + esc(t('common.copy')) + '</button>' : '')) +
-        row(esc(t('settings.developer.logLevel')), selectFor('runtimeLogLevel', [['debug', t('settings.developer.logDebug')], ['info', t('settings.developer.logInfo')], ['warn', t('settings.developer.logWarn')], ['error', t('settings.developer.logError')]], { label: t('settings.developer.logLevel') }) + pendingBadge(t('settings.developer.logPending')), { desc: esc(t('settings.developer.logDesc')) }) +
-        row(esc(t('settings.developer.channel')), selectFor('runtimeChannel', [['stable', t('settings.developer.channelStable')], ['beta', t('settings.developer.channelBeta')]], { label: t('settings.developer.channel') }) + pendingBadge(t('settings.developer.channelPending')), { desc: esc(t('settings.developer.channelDesc')) }) +
-        row(esc(t('settings.developer.autoUpdate')), switchFor('allowUpdate', t('settings.developer.autoUpdate')) + pendingBadge(t('settings.developer.autoUpdatePending')), { desc: esc(t('settings.developer.autoUpdateDesc')) })
-      )
-    ) + devMessage;
+    (window.AilaDeveloperRuntime ? window.AilaDeveloperRuntime.render() : '') + (window.AilaDeveloperExperimental ? window.AilaDeveloperExperimental.render() : '') + devMessage;
   }
   function bindDeveloper(root) {
+    if (window.AilaDeveloperRuntime) window.AilaDeveloperRuntime.bind(root);
+    if (window.AilaDeveloperExperimental) window.AilaDeveloperExperimental.bind(root);
     // TTL only applies when JIT auto-evict is enabled; keep the dependent field in sync immediately.
     const jitToggle = $('[data-pref="jitEnabled"]', root), jitTTL = $('[data-pref-num="jitTTL"]', root);
     function paintJitDependency() {
@@ -618,11 +626,9 @@
     return section(esc(t('settings.chat.section.title')),
       card(
         row(esc(t('settings.chat.singleEmpty')), switchFor('singleEmptyChat', t('settings.chat.singleEmptySwitch')), { desc: esc(t('settings.chat.singleEmptyDesc')) }) +
-        row(esc(t('settings.chat.unloadBeforeLoad')), switchFor('unloadBeforeLoad', t('settings.chat.unloadBeforeLoadSwitch')) + pendingBadge()) +
-        row(esc(t('settings.chat.trashChats')), switchFor('trashChats', t('settings.chat.trashChatsSwitch')) + pendingBadge(t('settings.chat.trashPending'))) +
+        row(esc(t('settings.chat.trashChats')), switchFor('trashChats', t('settings.chat.trashChatsSwitch'))) +
         row(esc(t('settings.chat.dblclickEdit')), switchFor('dblclickEditMsg', t('settings.chat.dblclickEditSwitch')), { desc: esc(t('settings.chat.dblclickEditDesc')) }) +
         row(esc(t('settings.chat.showTokens')), switchFor('showTokenCount', t('settings.chat.showTokensSwitch')), { desc: esc(t('settings.chat.showTokensDesc')) }) +
-        row(esc(t('settings.chat.promptTemplate')), switchFor('alwaysShowPromptTemplate', t('settings.chat.promptTemplateSwitch')) + pendingBadge()) +
         row(esc(t('settings.chat.dblclickRename')), switchFor('dblclickRename', t('settings.chat.dblclickRenameSwitch'))) +
         row(esc(t('settings.chat.sidebarSort')), selectFor('sidebarSort', [['created', t('settings.chat.sortCreated')], ['updated', t('settings.chat.sortUpdated')], ['title', t('settings.chat.sortTitle')]], { label: t('settings.chat.sidebarSortAria') }) + segFor('sidebarSortDir', [['asc', t('settings.chat.sortAsc')], ['desc', t('settings.chat.sortDesc')]], { label: t('settings.chat.sortDirAria') }))
       )

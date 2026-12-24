@@ -8,8 +8,9 @@
 
   /* ======================= LIBRARY DATA ======================= */
   AS.lib = { loading: false, loaded: false, models: [], roots: [], downloads_dir: '', error: '', scanned_at: '' };
-  AS.fetchLibrary = async function () {
-    if (AS.lib.loading) return;
+  let libraryRefreshQueued = false;
+  AS.fetchLibrary = async function (force) {
+    if (AS.lib.loading) { if (force) libraryRefreshQueued = true; return; }
     AS.lib.loading = true; AS.lib.error = '';
     if (state.view === 'library') AS.renderLibrary();
     try {
@@ -23,29 +24,25 @@
     } catch (e) { AS.lib.error = e.message || '读取模型目录失败'; }
     AS.lib.loading = false;
     if (state.view === 'library') AS.renderLibrary(); else AS.renderSidebar();
+    if (libraryRefreshQueued) { libraryRefreshQueued = false; AS.fetchLibrary(); }
   };
+  // General's Models Directory editor dispatches this after the backend committed the new root.
+  window.addEventListener('aila:models-dir-changed', function () {
+    AS.lib.loaded = false; AS.lib.models = []; AS.lib.roots = []; AS.lib.downloads_dir = '';
+    AS.fetchLibrary(true);
+  });
   AS.openModelDetails = function (m) {
-    AS.openModal('<div class="modal-header"><h2>' + esc(m.name) + '</h2><button class="icon-btn" data-x>' + icon('x') + '</button></div><div class="modal-body"><div class="chips" style="margin-bottom:10px"><span class="badge purple">' + esc(modelTypeLabel(m.type)) + '</span><span class="badge outline">' + esc(m.format) + '</span>' + (m.quantization ? '<span class="badge outline">' + esc(m.quantization) + '</span>' : '') + (m.configured ? '<span class="badge green">受管默认模型</span>' : '') + '</div><div class="update-meta"><div><b>目录</b>　' + esc(m.path) + '</div><div><b>架构</b>　' + esc(m.architecture || '未声明') + '</div><div><b>占用大小</b>　' + AS.bytes(m.size_bytes) + '</div><div><b>最大上下文（config 声明）</b>　' + (m.context_max || '未声明') + '</div><div><b>修改时间</b>　' + esc(new Date(m.modified * 1000).toLocaleString('zh-CN')) + '</div></div><h3 style="font-size:12.5px;margin:15px 0 6px">文件（' + (m.files || []).length + '）</h3><div class="file-list">' + (m.files || []).map(f => '<div class="file-row"><span class="fname">' + icon('file', 'sm') + ' ' + esc(f.name) + '</span><span class="fsize">' + AS.bytes(f.size) + '</span></div>').join('') + '</div>' + (m.type !== 'LLM' ? '<p class="set-desc" style="margin-top:10px">此条目被识别为“' + esc(modelTypeLabel(m.type)) + '”，不提供直接加载。</p>' : (!m.configured ? '<p class="set-desc" style="margin-top:10px">受管引擎每次启动一个模型目录；切换模型需要更改本地服务配置的受管模型目录后启动。</p>' : '')) + '</div><div class="modal-footer"><button class="btn outline" id="copyModelPath">复制目录</button><button class="btn primary" data-x>关闭</button></div>', { cls: 'medium' });
+    AS.openModal('<div class="modal-header"><h2>' + esc(m.name) + '</h2><button class="icon-btn" data-x>' + icon('x') + '</button></div><div class="modal-body"><div class="chips" style="margin-bottom:10px"><span class="badge purple">' + esc(modelTypeLabel(m.type)) + '</span><span class="badge outline">' + esc(m.format) + '</span>' + (m.quantization ? '<span class="badge outline">' + esc(m.quantization) + '</span>' : '') + (m.configured ? '<span class="badge green">受管默认模型</span>' : '') + '</div><div class="update-meta"><div><b>目录</b>　' + esc(m.path) + '</div><div><b>架构</b>　' + esc(m.architecture || '未声明') + '</div><div><b>占用大小</b>　' + AS.bytes(m.size_bytes) + '</div><div><b>最大上下文（config 声明）</b>　' + (m.context_max || '未声明') + '</div><div><b>修改时间</b>　' + esc(new Date(m.modified * 1000).toLocaleString('zh-CN')) + '</div></div><h3 style="font-size:12.5px;margin:15px 0 6px">文件（' + (m.files || []).length + '）</h3><div class="file-list">' + (m.files || []).map(f => '<div class="file-row"><span class="fname">' + icon('file', 'sm') + ' ' + esc(f.name) + '</span><span class="fsize">' + AS.bytes(f.size) + '</span></div>').join('') + '</div>' + (m.type !== 'LLM' ? '<p class="set-desc" style="margin-top:10px">此条目被识别为“' + esc(modelTypeLabel(m.type)) + '”，不提供直接加载。</p>' : (!m.configured && m.type === 'LLM' ? '<p class="set-desc" style="margin-top:10px">可在模型选择器中按需加载本地语言模型；已加载的模型会保留，可同时使用多个。</p>' : '')) + '</div><div class="modal-footer"><button class="btn outline" id="copyModelPath">复制目录</button><button class="btn primary" data-x>关闭</button></div>', { cls: 'medium' });
     $$('#modalRoot [data-x]').forEach(b => b.onclick = () => AS.closeModal());
     $('#copyModelPath').onclick = () => AS.copy(m.path, '已复制模型目录');
   };
   AS.useLibraryModel = function (m) {
     if (m.type !== 'LLM') { AS.toast('该条目类型为“' + modelTypeLabel(m.type) + '”，受管引擎仅加载已配置的语言模型', 'info'); return; }
-    if (m.configured !== true) { AS.toast('此模型不是当前受管配置的模型。请在服务端更改受管模型目录并重启，或选择已配置模型。', 'warn', 4200); return; }
     const engine = AS.engine || {};
     const label = m.name || m.id || '此模型';
     const loaded = !!(AS.modelPanel && typeof AS.modelPanel.isLoaded === 'function' && AS.modelPanel.isLoaded(m));
-    if (loaded) { state.activeModel = m.id; state.view = 'chat'; AS.saveNow(); AS.showView('chat'); return; }
-    if (engine.ready) {
-      if (!engine.managed) { AS.toast('当前推理服务由外部上游引擎提供，未加载本地模型“' + label + '”；请改用受管引擎加载后再对话。', 'warn', 5000); return; }
-      const activeId = String(engine.modelId || '');
-      if (activeId && activeId !== String(m.id) && activeId !== String(m.name)) {
-        AS.toast('当前受管引擎正在服务其他模型，未加载本地模型“' + label + '”；请先在“服务”页卸载当前模型，再加载它后开始对话。', 'warn', 5200);
-        return;
-      }
-      AS.toast('当前受管引擎尚未确认加载本地模型“' + label + '”；请先在“服务”页确认其已加载，或卸载当前模型后重新加载。', 'warn', 5000);
-      return;
-    }
+    if (loaded) { if (AS.rememberConversationModel) AS.rememberConversationModel(m.id); else state.activeModel = m.id; state.view = 'chat'; AS.saveNow(); AS.showView('chat'); return; }
+    if (engine.ready && engine.managed === false) { AS.toast('当前推理服务由外部上游引擎提供，未加载本地模型“' + label + '”；请改用受管引擎加载后再对话。', 'warn', 5000); return; }
     AS.openLoadModal(m);
   };
 

@@ -23,11 +23,12 @@
     theme: 'light', view: 'markdown', fontSize: 13, fontWeight: 400, genInfo: 'last',
     scrollTop: false, autolatch: false, bubble: false, fixedWidth: true, streamScrollbar: true,
     reasoningDefaultOpen: false, vignette: false, developerMode: false,
-    startupDownloads: false, alwaysLoader: false, showFilenames: true, confirmPreset: false,
+    startupDownloads: false, openDownloadsOnStart: false, alwaysLoader: false, showFilenames: false, hfProxy: true, confirmPreset: false, generalDefaultsRev: 2, unloadBeforeLoad: false, trashChats: true,
     localServer: true, language: 'zh-CN', defaultContext: 4096, contextMode: 'custom',
     guardMode: 'balanced', bypassWarnings: false, runtimeChannel: 'stable', allowUpdate: true,
     jitEnabled: false, jitTTL: 60, runtimeLogLevel: 'info', navPosition: 'top',
-    hardwareAcceleration: true, kvCacheGpu: true
+    hardwareAcceleration: true, kvCacheGpu: true,
+    showDebugBlocks: true, showResourceWidget: true, presetLoadConfigs: false, chatManualLoad: false
   };
   AS.DEFAULT_PARAMS = DEFAULT_PARAMS;
   AS.DEFAULT_PREFS = DEFAULT_PREFS;
@@ -84,7 +85,14 @@
     } catch (_) { old = null; } /* damaged JSON falls back to fresh defaults */
     try {
       if (isRecord(old)) {
-        s.prefs = normalizeTyped(DEFAULT_PREFS, old.prefs);
+        let oldPrefs = isRecord(old.prefs) ? old.prefs : null;
+        // One-time revision of the General defaults: older builds shipped full filenames on
+        // and did not have the proxy switch. Preserve every other user choice.
+        if (oldPrefs && oldPrefs.generalDefaultsRev !== 2) {
+          oldPrefs = { ...oldPrefs, generalDefaultsRev: 2 };
+          if (oldPrefs.showFilenames === true) oldPrefs.showFilenames = false;
+        }
+        s.prefs = normalizeTyped(DEFAULT_PREFS, oldPrefs || {});
         s.params = normalizeParams(old.params);
         s.presets = normalizePresets(old.presets);
         s.conversations = normalizeConversations(old.conversations);
@@ -123,10 +131,42 @@
   AS.activePreset = () => state.presets.find(p => p.id === state.activePresetId) || null;
   AS.isDirty = () => { const p = AS.activePreset(); return !!p && !AS.eq(state.params, p.params); };
   AS.current = () => state.conversations.find(c => c.id === state.currentId) || null;
+  // The model belongs to the conversation, not just the engine. Older saved chats did
+  // not have c.model, so recover it from the last assistant reply that recorded one.
+  AS.conversationModel = (c) => {
+    if (!c || typeof c !== 'object') return '';
+    if (typeof c.model === 'string' && c.model.trim()) return c.model.trim();
+    if (Array.isArray(c.messages)) {
+      for (let i = c.messages.length - 1; i >= 0; i--) {
+        const m = c.messages[i];
+        if (m && m.role === 'assistant' && typeof m.model === 'string' && m.model.trim()) return m.model.trim();
+      }
+    }
+    return '';
+  };
+  AS.rememberConversationModel = (id, c) => {
+    if (typeof id !== 'string' || !id.trim()) return '';
+    const modelId = id.trim(); c = c || AS.current();
+    if (c) c.model = modelId;
+    state.activeModel = modelId;
+    AS.save();
+    return modelId;
+  };
+  AS.restoreConversationModel = (c) => {
+    c = c || AS.current();
+    const modelId = c ? AS.conversationModel(c) : '';
+    state.activeModel = modelId;
+    if (c && modelId && c.model !== modelId) c.model = modelId;
+    if (typeof AS.paintModelPicker === 'function') AS.paintModelPicker();
+    return modelId;
+  };
   AS.touch = (c) => { if (!c) return; c.updatedAt = Date.now(); AS.save(); };
   AS.newConversation = (initial = '') => {
     const now = Date.now();
-    const c = { id: AS.uid('c'), title: AS.truncate(initial.replace(/\s+/g, ' ').trim() || '新聊天', 42), messages: [], notes: [], folderId: state.ui.selectedFolder || null, createdAt: now, updatedAt: now };
+    // A new chat can start on a model that is already ready; it never triggers a load.
+    const eng = AS.engine;
+    const inherit = state.activeModel && eng && eng.ready && Array.isArray(eng.models) && eng.models.some(m => m && m.id === state.activeModel) ? state.activeModel : '';
+    const c = { id: AS.uid('c'), title: AS.truncate(initial.replace(/\s+/g, ' ').trim() || '新聊天', 42), model: inherit, messages: [], notes: [], folderId: state.ui.selectedFolder || null, createdAt: now, updatedAt: now };
     state.conversations.unshift(c); state.currentId = c.id; AS.save(); return c;
   };
   AS.truncate = (s, n) => Array.from(String(s || '')).length > n ? Array.from(String(s)).slice(0, n - 1).join('') + '…' : String(s || '');
@@ -138,6 +178,12 @@
     try { return new DOMException('The operation was aborted.', 'AbortError'); }
     catch (_) { const err = new Error('The operation was aborted.'); err.name = 'AbortError'; return err; }
   }
+  // Persist a complete deleted record as a JSON backup in the real Windows Recycle Bin.
+  AS.moveToSystemRecycleBin = async function (kind, item) {
+    const result = await AS.api('/api/recycle-bin/move', { method: 'POST', body: { kind: kind, item: item }, timeout: 30000 });
+    if (!result || result.recycled !== true) throw new Error('Windows 回收站未确认接收该备份');
+    return result;
+  };
   AS.api = async function (path, opts = {}) {
     const headers = { Accept: 'application/json', ...(opts.headers || {}) };
     const requestedTimeout = opts.timeout == null ? 15000 : Number(opts.timeout);
@@ -269,7 +315,10 @@
     if (modalFocusTimer) { clearTimeout(modalFocusTimer); modalFocusTimer = 0; }
     const m = $('#modalRoot'); if (m) m.innerHTML = '';
     releaseModalBackground();
-    const opener = modalOpener; modalOpener = null;
+    let opener = modalOpener; modalOpener = null;
+    // A status refresh may replace the footer gear while a settings dialog is open.
+    // Restore focus to its stable replacement instead of leaving keyboard users on <body>.
+    if (opener && !opener.isConnected && opener.id === 'sideSettings') opener = document.getElementById('sideSettings');
     if (opener && opener.isConnected && typeof opener.focus === 'function') {
       try { opener.focus({ preventScroll: true }); } catch (_) { try { opener.focus(); } catch (_) {} }
     }
@@ -278,7 +327,8 @@
   AS.openModal = (html, opts = {}) => {
     AS.closeMenus(); AS.closeModal();
     const root = $('#modalRoot'); if (!root) return null;
-    modalOpener = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    const requestedOpener = opts.returnFocus;
+    modalOpener = requestedOpener && requestedOpener.isConnected && typeof requestedOpener.focus === 'function' ? requestedOpener : (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
     root.innerHTML = '<div class="modal-backdrop"><div class="modal ' + (opts.cls || 'medium') + '" role="dialog" aria-modal="true">' + html + '</div></div>';
     const back = root.firstElementChild, panel = root.querySelector('.modal');
     back.addEventListener('mousedown', e => { if (e.target === back && !opts.sticky) AS.closeModal(); });

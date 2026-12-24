@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Aila Studio 托盘菜单</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --surface:#f7f9ff;
+  --surface-soft:#eef3ff;
+  --ink:#172033;
+  --muted:#69758c;
+  --faint:#95a0b5;
+  --brand:#1762f4;
+  --brand-weak:#e9f0ff;
+  --hover:rgba(30,100,245,.075);
+  --pressed:rgba(30,100,245,.12);
+  --icon-bg:rgba(29,58,116,.055);
+  --line:rgba(29,46,89,.085);
+  --card-border:rgba(54,121,255,.17);
+  --card-a:#edf5ff;
+  --card-b:#f4f1ff;
+  --card-shadow:rgba(39,86,171,.08);
+  --ring:rgba(15,169,113,.18);
+  --ok:#0b9f70;
+  --busy:#357cff;
+  --warn:#d18b12;
+  --idle:#7486a6;
+  --switch-off:#c3ccdc;
+  --danger:#d44759;
+  --danger-bg:rgba(226,67,88,.085);
+  --danger-hover:rgba(226,67,88,.095);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --surface:#10172a;
+    --surface-soft:#16213b;
+    --ink:#f0f4ff;
+    --muted:#96a4bf;
+    --faint:#6f7d98;
+    --brand:#66a3ff;
+    --brand-weak:rgba(76,139,255,.17);
+    --hover:rgba(122,166,255,.095);
+    --pressed:rgba(122,166,255,.16);
+    --icon-bg:rgba(161,188,255,.085);
+    --line:rgba(181,201,255,.105);
+    --card-border:rgba(117,162,255,.2);
+    --card-a:#172b51;
+    --card-b:#1d2347;
+    --card-shadow:rgba(0,0,0,.18);
+    --ring:rgba(52,211,153,.2);
+    --ok:#55d6aa;
+    --busy:#6ca8ff;
+    --warn:#f4b652;
+    --idle:#93a8cd;
+    --switch-off:#3b4863;
+    --danger:#ff8a98;
+    --danger-bg:rgba(255,112,130,.12);
+    --danger-hover:rgba(255,112,130,.14);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--surface);color:var(--ink);font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}
+button{font-family:inherit}
+.ambient{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.ambient:before{content:"";position:absolute;width:200px;height:170px;right:-78px;top:-92px;border-radius:50%;background:radial-gradient(circle,rgba(55,126,255,.25),rgba(94,111,255,.07) 53%,transparent 70%)}
+.ambient:after{content:"";position:absolute;width:168px;height:150px;left:-96px;bottom:-95px;border-radius:50%;background:radial-gradient(circle,rgba(111,92,255,.14),transparent 70%)}
+.shell{position:relative;z-index:1;width:100%;height:100%;padding:10px 10px 9px;display:flex;flex-direction:column;animation:tray-enter .2s cubic-bezier(.2,.82,.22,1) both}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 6px 11px}
+.mark{position:relative;width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:12px;background:linear-gradient(140deg,#64aaff 0%,#2b76ff 43%,#1749dd 100%);box-shadow:0 7px 16px rgba(21,93,252,.25),inset 0 1px 0 rgba(255,255,255,.34);overflow:hidden}
+.mark:after{content:"";position:absolute;inset:1px;border-radius:11px;border:1px solid rgba(255,255,255,.14);pointer-events:none}
+.mark svg{width:24px;height:24px;display:block;filter:drop-shadow(0 1px 2px rgba(0,24,115,.18))}
+.brand-copy{min-width:0;flex:1}
+.brand-line{display:flex;align-items:center;gap:7px}
+.brand-name{font-size:15px;font-weight:700;line-height:20px;letter-spacing:.1px}
+.version{font-size:9.5px;font-weight:700;line-height:16px;padding:0 6px;border-radius:999px;color:var(--brand);background:var(--brand-weak);letter-spacing:.15px}
+.brand-sub{margin-top:1px;font-size:10.5px;line-height:15px;color:var(--muted);letter-spacing:.25px}
+.status{display:flex;align-items:center;gap:9px;padding:10px 11px;margin-bottom:9px;border:1px solid var(--card-border);border-radius:13px;background:linear-gradient(135deg,var(--card-a),var(--card-b));box-shadow:0 2px 6px var(--card-shadow),inset 0 1px 0 rgba(255,255,255,.32);--tone:var(--idle);--tone-soft:rgba(116,134,166,.12)}
+.status[data-kind=ready]{--tone:var(--ok);--tone-soft:color-mix(in srgb,var(--ok) 12%,transparent)}
+.status[data-kind=busy]{--tone:var(--busy);--tone-soft:color-mix(in srgb,var(--busy) 13%,transparent)}
+.status[data-kind=warning]{--tone:var(--warn);--tone-soft:color-mix(in srgb,var(--warn) 14%,transparent)}
+.status[data-kind=idle]{--tone:var(--idle);--tone-soft:rgba(116,134,166,.12)}
+.status-orb{width:27px;height:27px;flex:none;display:grid;place-items:center;border-radius:9px;background:var(--tone-soft)}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 3px var(--ring);transition:background .2s}
+.status[data-kind=busy] .status-dot{box-shadow:0 0 0 3px color-mix(in srgb,var(--busy) 18%,transparent);animation:dot-breathe 1.35s ease-in-out infinite}
+.status[data-kind=ready] .status-dot{animation:dot-breathe 2.6s ease-in-out infinite}
+.status[data-kind=warning] .status-dot{box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 17%,transparent)}
+.status-copy{min-width:0;flex:1}
+.status-title{font-size:13px;font-weight:700;line-height:18px;letter-spacing:.08px}
+.status-detail{margin-top:1px;font-size:10.8px;line-height:15px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu{display:flex;flex-direction:column;gap:3px;min-height:0}
+.item{appearance:none;-webkit-appearance:none;width:100%;min-height:40px;margin:0;padding:0 10px;border:0;border-radius:11px;display:flex;align-items:center;gap:10px;text-align:left;color:var(--ink);background:transparent;cursor:pointer;position:relative;transition:background .15s ease,transform .14s ease,box-shadow .17s ease,opacity .15s ease;outline:none}
+.item .icon{width:29px;height:29px;flex:none;display:grid;place-items:center;border-radius:9px;color:var(--muted);background:var(--icon-bg);transition:color .15s ease,background .15s ease}
+.item .icon svg{width:16px;height:16px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.item .label{flex:1;min-width:0;font-size:12.8px;font-weight:600;line-height:20px;letter-spacing:.06px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .chev{width:13px;height:13px;flex:none;color:var(--faint);fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .17s ease,color .17s ease}
+.item:hover:not(:disabled),.item:focus-visible:not(:disabled){background:var(--hover)}
+.item:hover:not(:disabled) .icon,.item:focus-visible:not(:disabled) .icon{color:var(--brand);background:var(--brand-weak)}
+.item:active:not(:disabled){transform:scale(.982);background:var(--pressed)}
+.item:focus-visible:not(:disabled){box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--brand) 55%,transparent)}
+.item:disabled{cursor:default;opacity:.48}
+.item:disabled .icon{filter:saturate(.65)}
+.item.primary{min-height:43px;margin-bottom:4px;padding:0 9px 0 8px;color:#fff;background:linear-gradient(135deg,#3989ff 0%,#226bf6 54%,#1552e5 100%);box-shadow:0 6px 15px rgba(25,100,245,.25),inset 0 1px 0 rgba(255,255,255,.24);overflow:hidden}
+.item.primary:after{content:"";position:absolute;width:116px;height:116px;right:-39px;top:-76px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.24),transparent 68%);pointer-events:none}
+.item.primary .icon{color:#fff;background:rgba(255,255,255,.17);box-shadow:inset 0 1px 0 rgba(255,255,255,.15)}
+.item.primary .label{font-size:13px;font-weight:700;letter-spacing:.12px}
+.item.primary .chev{width:15px;height:15px;color:rgba(255,255,255,.86)}
+.item.primary:hover:not(:disabled){background:linear-gradient(135deg,#4b96ff 0%,#2a75ff 54%,#1a5af0 100%);box-shadow:0 8px 18px rgba(25,100,245,.31),inset 0 1px 0 rgba(255,255,255,.27);transform:translateY(-1px)}
+.item.primary:hover:not(:disabled) .icon,.item.primary:focus-visible:not(:disabled) .icon{color:#fff;background:rgba(255,255,255,.24)}
+.item.primary:hover:not(:disabled) .chev{color:#fff;transform:translateX(2px)}
+.item.primary:focus-visible:not(:disabled){background:linear-gradient(135deg,#3989ff 0%,#226bf6 54%,#1552e5 100%);box-shadow:0 0 0 2px var(--surface),0 0 0 4px #4c91ff,0 6px 15px rgba(25,100,245,.25)}
+.item.primary:active:not(:disabled){background:linear-gradient(135deg,#2a7bf5 0%,#1b5fe8 54%,#1247d0 100%)}
+.item[data-tone=active] .icon{color:#d48915;background:rgba(226,155,38,.13)}
+:root[data-theme=dark] .item[data-tone=active] .icon{color:#f3b655;background:rgba(243,182,85,.13)}
+.section-label{padding:10px 9px 4px;font-size:10px;font-weight:700;line-height:14px;letter-spacing:1px;color:var(--faint)}
+.rule{height:1px;flex:none;margin:8px 9px 7px;background:var(--line)}
+.switch{position:relative;width:30px;height:18px;flex:none;border-radius:10px;background:var(--switch-off);box-shadow:inset 0 1px 2px rgba(15,30,70,.1);transition:background .18s ease}
+.switch i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(10,28,70,.28);transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+.item[role=menuitemcheckbox][aria-checked=true] .switch{background:var(--brand);box-shadow:inset 0 1px 2px rgba(10,40,110,.12)}
+.item[role=menuitemcheckbox][aria-checked=true] .switch i{transform:translateX(12px)}
+.item[role=menuitemcheckbox][aria-checked=true] .icon{color:var(--brand);background:var(--brand-weak)}
+.item.danger{color:var(--danger)}
+.item.danger .icon{color:var(--danger);background:var(--danger-bg)}
+.item.danger:hover:not(:disabled),.item.danger:focus-visible:not(:disabled){background:var(--danger-hover)}
+.item.danger:hover:not(:disabled) .icon,.item.danger:focus-visible:not(:disabled) .icon{color:var(--danger);background:var(--danger-bg)}
+@keyframes tray-enter{from{opacity:0;transform:translateY(7px) scale(.976)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes dot-breathe{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.78);opacity:.68}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}.item.primary:hover:not(:disabled){transform:none}}
+</style>
+</head>
+<body>
+<div class="ambient" aria-hidden="true"></div>
+<main class="shell" aria-label="Aila Studio 托盘菜单">
+  <header class="brand">
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M11.7 2.7c.52 4.65 2.31 6.44 6.96 6.96-4.65.52-6.44 2.31-6.96 6.96-.52-4.65-2.31-6.44-6.96-6.96 4.65-.52 6.44-2.31 6.96-6.96Z" fill="#fff"/><path d="M18.7 15.35c.22 1.95.98 2.71 2.93 2.93-1.95.22-2.71.98-2.93 2.93-.22-1.95-.98-2.71-2.93-2.93 1.95-.22 2.71-.98 2.93-2.93Z" fill="#fff" opacity=".78"/></svg></div>
+    <div class="brand-copy"><div class="brand-line"><span class="brand-name">Aila Studio</span><span class="version">v0.3.2</span></div><div class="brand-sub">本地 AI 工作台</div></div>
+  </header>
+  <section class="status" id="status" data-kind="idle" role="status" aria-live="polite">
+    <div class="status-orb" aria-hidden="true"><span class="status-dot"></span></div>
+    <div class="status-copy"><div class="status-title" id="statusTitle">正在连接服务…</div><div class="status-detail" id="statusDetail">Aila Studio 即将就绪</div></div>
+  </section>
+  <nav class="menu" role="menu" aria-label="托盘操作">
+    <button type="button" class="item primary" id="openBtn" data-action="open" role="menuitem"><span class="icon"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 9.2h17M7 7h.01M10 7h.01"/></svg></span><span class="label">打开 Aila Studio</span><svg class="chev" viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
+    <button type="button" class="item" id="restartBtn" data-action="restart" role="menuitem"><span class="icon"><svg viewBox="0 0 24 24"><path d="M20 7.5v4.8h-4.8"/><path d="M18.55 16a8 8 0 1 1 1.16-7.4L20 12.3"/></svg></span><span class="label">重启 Aila Studio</span></button>
+    <button type="button" class="item" id="logsBtn" data-action="logs" role="menuitem"><span class="icon"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M3.5 10h17"/></svg></span><span class="label">打开日志文件夹</span></button>
+    <div class="section-label">引擎与接口</div>
+    <button type="button" class="item" id="engineBtn" data-action="engine" role="menuitem" disabled><span class="icon"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg></span><span class="label" id="engineLabel">引擎：服务未就绪</span></button>
+    <button type="button" class="item" id="apiBtn" data-action="api" role="menuitemcheckbox" aria-checked="false" disabled><span class="icon"><svg viewBox="0 0 24 24"><path d="M8.5 3v4.5M15.5 3v4.5M6 7.5h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg></span><span class="label" id="apiLabel">本地 API：服务未就绪</span><span class="switch" aria-hidden="true"><i></i></span></button>
+    <div class="rule" aria-hidden="true"></div>
+    <button type="button" class="item danger" id="exitBtn" data-action="exit" role="menuitem"><span class="icon"><svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.4 6.8a8 8 0 1 0 11.2 0"/></svg></span><span class="label">退出 Aila Studio</span></button>
+  </nav>
+</main>
+<script>
+(function () {
+  'use strict';
+  var bridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+  var byId = function (id) { return document.getElementById(id); };
+  var demo = { statusTitle: '服务运行中', statusDetail: '模型已加载，随时可以对话', statusKind: 'ready', restartEnabled: true, engineLabel: '卸载模型', engineEnabled: true, engineTone: 'active', apiLabel: '本地 API：已启用', apiEnabled: true, apiOn: true, exitEnabled: true };
+  var firstState = true;
+  function update(s) {
+    if (!s || typeof s !== 'object') return;
+    byId('status').setAttribute('data-kind', s.statusKind || 'idle');
+    byId('statusTitle').textContent = s.statusTitle || 'Aila Studio';
+    byId('statusDetail').textContent = s.statusDetail || '';
+    byId('restartBtn').disabled = s.restartEnabled === false;
+    byId('engineBtn').disabled = !s.engineEnabled;
+    byId('engineBtn').setAttribute('data-tone', s.engineTone || '');
+    byId('engineBtn').title = s.engineLabel || '';
+    byId('engineLabel').textContent = s.engineLabel || '引擎：服务未就绪';
+    byId('apiBtn').disabled = !s.apiEnabled;
+    byId('apiBtn').setAttribute('aria-checked', s.apiOn ? 'true' : 'false');
+    byId('apiLabel').textContent = s.apiLabel || '本地 API：服务未就绪';
+    byId('exitBtn').disabled = s.exitEnabled === false;
+    if (firstState) { firstState = false; try { byId('openBtn').focus({ preventScroll: true }); } catch (e) { byId('openBtn').focus(); } }
+  }
+  function emit(action) { if (bridge) { bridge.postMessage(action); } }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-action]'), function (button) {
+    button.addEventListener('click', function () { if (!button.disabled) emit(button.getAttribute('data-action')); });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); emit('dismiss'); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-action]:not(:disabled)'));
+    if (!buttons.length) return;
+    e.preventDefault();
+    var at = buttons.indexOf(document.activeElement);
+    var step = e.key === 'ArrowDown' ? 1 : -1;
+    buttons[(at + step + buttons.length) % buttons.length].focus();
+  });
+  if (bridge) {
+    bridge.addEventListener('message', function (e) { update(e.data); });
+    emit('ready');
+  } else {
+    document.documentElement.setAttribute('data-theme', 'light');
+    update(demo);
+  }
+  window.AilaTray = { update: update };
+}());
+</script>
+</body>
+</html>

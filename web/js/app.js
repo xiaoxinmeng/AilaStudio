@@ -4,7 +4,7 @@
   const AS = window.AS, state = AS.state, $ = AS.$, $$ = AS.$$, icon = AS.icon, esc = AS.esc;
   AS.version = '0.3.2';
   AS.logs = []; AS._logLast = 0;
-  AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
+  AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], instances: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
   AS.server = { base_url: 'http://127.0.0.1:' + (location.port || '8134') };
   let engineRefreshSeq = 0, latestEngineRefresh = null, modelFetchSeq = 0;
   state.view = ['chat', 'server', 'library', 'discover'].includes(state.ui.view) ? state.ui.view : 'chat';
@@ -75,7 +75,7 @@
     const used = Math.max(0, (sys.memory_total || 0) - (sys.memory_available || 0)); el.textContent = 'CPU ' + (sys.cpu_usage != null ? Math.round(sys.cpu_usage) + '%' : '—') + ' · RAM ' + AS.bytes(used) + ' / ' + AS.bytes(sys.memory_total || 0); el.title = (sys.cpu_name || '') + '\n' + (sys.gpu_name || '');
   }
   AS.newChat = function () { if (state.view !== 'chat' && state.ui.paramsOpen === undefined) state.ui.paramsOpen = false; AS.newConversation(); AS._draft = ''; AS.saveNow(); AS.showView('chat'); const ta = $('#prompt'); if (ta) ta.focus(); };
-  function openConv(c) { state.currentId = c.id; AS._draft = ''; AS.saveNow(); AS.renderSidebar(); AS.showView('chat'); const ta = $('#prompt'); if (ta && !window.matchMedia('(max-width: 860px)').matches) ta.focus(); }
+  function openConv(c) { state.currentId = c.id; if (AS.restoreConversationModel) AS.restoreConversationModel(c); AS._draft = ''; AS.saveNow(); AS.renderSidebar(); AS.showView('chat'); const ta = $('#prompt'); if (ta && !window.matchMedia('(max-width: 860px)').matches) ta.focus(); }
   function openConvMenu(c, btn) {
     const r = btn.getBoundingClientRect();
     AS.openMenu([
@@ -120,23 +120,49 @@
   function sameModels(a, b) {
     return a.length === b.length && a.every((m, i) => m.id === b[i].id && m.name === b[i].name && m.owned_by === b[i].owned_by && m.configured === b[i].configured);
   }
+  function instanceProgressOf(st) {
+    st = st || {}; const health = st.health || {}; const raw = st.progress != null ? st.progress : (st.loading_progress != null ? st.loading_progress : health.progress);
+    if (raw == null || raw === '') return null; const n = Number(raw); if (!isFinite(n) || n < 0) return null;
+    return Math.min(100, Math.round(n <= 1 ? n * 100 : n));
+  }
   function pickerPaint() {
     const btn = $('#modelPicker'), name = $('#pickerName'); if (!btn || !name) return; const e = AS.engine;
-    btn.classList.toggle('ready', !!e.ready); btn.classList.toggle('loading', e.state === 'loading' || (!e.status && !e.error)); btn.classList.toggle('error', !!e.status && !e.ready && e.state === 'error');
+    const instances = Array.isArray(e.instances) ? e.instances : [];
+    const pending = state.activeModel ? instances.find(i => i && (i.model_id || i.id) === state.activeModel && (i.state === 'loading' || i.status === 'loading' || i.loading === true)) : null;
+    // Loading always lives inside the toolbar capsule. Use a real value when the
+    // engine reports one; otherwise the same element shows motion without inventing a percentage.
+    const wholeLoading = !e.ready && e.state === 'loading';
+    const loading = !!pending || wholeLoading;
+    const pct = instanceProgressOf(pending || (wholeLoading ? (e.status || {}) : null));
+    btn.classList.toggle('ready', !!e.ready); btn.classList.toggle('loading', loading); btn.classList.toggle('error', !!e.status && !e.ready && e.state === 'error');
+    let bar = btn.querySelector(':scope > .picker-progress');
+    if (!bar) { bar = document.createElement('span'); bar.id = 'pickerProgress'; bar.className = 'picker-progress'; bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', '模型加载进度'); bar.appendChild(document.createElement('i')); btn.appendChild(bar); }
+    bar.hidden = !loading; bar.classList.toggle('is-indeterminate', loading && pct == null);
+    if (loading) { bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); if (pct != null) bar.setAttribute('aria-valuenow', String(pct)); else bar.removeAttribute('aria-valuenow'); bar.firstElementChild.style.width = pct != null ? pct + '%' : ''; }
+    btn.setAttribute('aria-busy', loading ? 'true' : 'false'); btn.title = loading ? ('正在加载 ' + (state.activeModel || e.modelId || '模型') + '…') : '选择要加载的模型 (Ctrl+L)';
     let label;
     if (e.ready) {
-      const models = Array.isArray(e.models) ? e.models : [];
-      const id = state.activeModel && models.some(m => m.id === state.activeModel) ? state.activeModel : (e.modelId && models.some(m => m.id === e.modelId) ? e.modelId : '');
-      if (id) { label = id; name.title = id + ' · 已加载' + (e.modelsStale ? '（清单刷新失败，显示上次结果）' : ''); }
-      else if (e.modelsStale) { label = '模型清单不可用'; name.title = '引擎已就绪，但模型清单刷新失败'; }
-      else { label = '未发现可用模型'; name.title = '引擎已就绪，但可用模型清单为空'; }
+      // A just-requested model stays selected while loading; show that real target
+      // instead of an older ready model so the picker label matches chat routing.
+      if (pending) { label = state.activeModel + '（加载中…）'; name.title = state.activeModel + ' 正在加载，完成后即可对话'; }
+      else {
+        const models = Array.isArray(e.models) ? e.models : [];
+        const activeReady = !!state.activeModel && models.some(m => m.id === state.activeModel);
+        const id = activeReady ? state.activeModel : (!state.activeModel && e.modelId && models.some(m => m.id === e.modelId) ? e.modelId : '');
+        if (id) { label = id; name.title = id + ' · 已加载' + (e.modelsStale ? '（刷新模型清单时出错，显示上次结果）' : ''); }
+        else if (state.activeModel) { label = '选择要加载的模型 (Ctrl + L)'; name.title = '此对话上次使用的 ' + state.activeModel + ' 尚未加载；可在输入框上方重新加载，其他已加载模型会保留'; }
+        else if (e.modelsStale) { label = '模型清单不可用'; name.title = '引擎已就绪，但模型清单刷新失败'; }
+        else { label = '未发现可用模型'; name.title = '引擎已就绪，但可用模型清单为空'; }
+      }
     }
-    else if (e.state === 'loading') { label = '模型加载中…'; name.title = '引擎正在启动，请稍候'; }
+    else if (wholeLoading) { label = e.modelId ? e.modelId + '（加载中…）' : '模型加载中…'; name.title = '模型正在加载，进度显示在胶囊内'; }
     else if (!e.status && !e.error) { label = '正在检测本地服务…'; name.title = ''; }
     else if (e.error) { label = '本地模型未就绪'; name.title = e.error; }
-    else { label = '未加载模型'; name.title = '本地模型未加载。按 Ctrl+L 查看加载方式。'; }
+    else { label = '选择要加载的模型 (Ctrl + L)'; name.title = '选择本地模型；加载前不会占用显存'; }
     const short = label.length > 44 ? label.slice(0, 43) + '…' : label; name.textContent = short;
   }
+  // Conversation switches can change which model is active without changing engine readiness.
+  AS.paintModelPicker = pickerPaint;
   AS.fetchModels = async function (expectedRefresh) {
     const seq = ++modelFetchSeq;
     const isCurrent = () => seq === modelFetchSeq && (expectedRefresh == null || expectedRefresh === engineRefreshSeq);
@@ -146,15 +172,22 @@
     if (!isCurrent()) return null;
     const raw = Array.isArray(r && r.data) ? r.data : Array.isArray(r && r.models) ? r.models : null;
     if (!raw) { AS.engine.modelsStale = true; pickerPaint(); return null; }
-    const list = raw.filter(m => m && m.id).map(m => ({ id: m.id, name: m.name || m.id, owned_by: m.owned_by || m.ownedBy || '', configured: !!m.configured }));
+    const list = raw.filter(m => m && m.id).map(m => ({ id: m.id, name: m.name || m.id, owned_by: m.owned_by || m.ownedBy || '', configured: !!m.configured, context_length: Number(m.context_length) || 0, max_sessions: Number(m.max_sessions) || 0, port: Number(m.port) || 0 }));
     const e = AS.engine, changed = !sameModels(Array.isArray(e.models) ? e.models : [], list);
     let selected = false;
     if (changed) e.models = list;
     e.modelsStale = false;
     if (e.ready) {
+      // /api/models lists ready models only. Keep a just-requested selection while its
+      // own instance is still loading; otherwise this refresh would silently send the
+      // next chat back to the first resident model. Failed/stopped models are not kept.
+      const pendingActive = !!state.activeModel && Array.isArray(e.instances) && e.instances.some(i => (i.model_id || i.id) === state.activeModel && (i.state === 'loading' || i.status === 'loading' || i.loading === true));
+      // A conversation remembers its own model even while it is stopped. Do not
+      // discard that intentional selection just because a different model is resident.
+      const rememberedActive = !!state.activeModel && typeof AS.conversationModel === 'function' && AS.conversationModel(AS.current()) === state.activeModel;
       if (!list.length) {
-        if (state.activeModel) { state.activeModel = ''; selected = true; }
-      } else if (!state.activeModel || !list.some(m => m.id === state.activeModel)) {
+        if (state.activeModel && !pendingActive && !rememberedActive) { state.activeModel = ''; selected = true; }
+      } else if (!state.activeModel || (!list.some(m => m.id === state.activeModel) && !pendingActive && !rememberedActive)) {
         const pref = (e.config || {}).model_id;
         const next = list.some(m => m.id === e.modelId) ? e.modelId : (list.some(m => m.id === pref) ? pref : list[0].id);
         if (state.activeModel !== next) { state.activeModel = next; selected = true; }
@@ -177,7 +210,7 @@
       }
       if (token !== engineRefreshSeq) return settleStale();
       const e = AS.engine; const wasReady = e.ready, wasState = e.state, hadStatus = !!e.status;
-      e.status = st; e.ready = !!st.ready; e.state = st.state || (st.ready ? 'ready' : 'stopped'); e.error = st.error || (st.state === 'error' ? (st.message || '引擎启动失败，请查看服务日志') : ''); e.managed = !!st.managed; e.modelId = st.model_id || st.model || st.model_name || e.modelId || (e.config || {}).model_id || '';
+      e.status = st; e.ready = !!st.ready; e.state = st.state || (st.ready ? 'ready' : 'stopped'); e.error = st.error || (st.state === 'error' ? (st.message || '引擎启动失败，请查看服务日志') : ''); e.managed = !!st.managed; e.instances = Array.isArray(st.instances) ? st.instances.filter(function (i) { return i && (i.model_id || i.id); }) : []; e.modelId = st.model_id || st.model || st.model_name || e.modelId || (e.config || {}).model_id || '';
       if (!AS.lib.loaded && !AS.lib.loading) AS.fetchLibrary();
       const cfgModel = AS.lib.models.find(m => m.configured); if (cfgModel) { e.modelId = (e.config || {}).model_id || e.modelId || cfgModel.name; }
       state.est = !!e.ready;
@@ -201,7 +234,7 @@
     else {
       items.push({ title: '已加载的模型' });
       if (!e.models.length) items.push({ icon: 'info', label: e.modelsStale ? '模型清单刷新失败，请稍后重试' : '未发现可用模型', disabled: true });
-      else e.models.forEach(m => { const id = m.id; const sel = state.activeModel === id; items.push({ icon: 'cube', label: id, sub: m.owned_by ? 'Aila Engine · ' + m.owned_by : '已加载', selected: sel, right: sel ? '当前' : undefined, onClick: () => { state.activeModel = id; AS.saveNow(); pickerPaint(); AS.toast('当前对话模型：' + id, 'ok', 1800); } }); });
+      else e.models.forEach(m => { const id = m.id; const sel = state.activeModel === id; items.push({ icon: 'cube', label: id, sub: m.owned_by ? 'Aila Engine · ' + m.owned_by : '已加载', selected: sel, right: sel ? '当前' : undefined, onClick: () => { if (AS.rememberConversationModel) AS.rememberConversationModel(id); else state.activeModel = id; AS.saveNow(); pickerPaint(); AS.toast('当前对话模型：' + id, 'ok', 1800); } }); });
       items.push('-'); items.push({ icon: 'sliders', label: '模型参数…', onClick: () => { state.ui.paramsOpen = true; AS.saveNow(); AS.showView('chat'); } }); items.push({ icon: 'server', label: '本地服务…', onClick: () => AS.showView('server') });
     }
     AS.openMenu(items, Math.min(r.left, innerWidth - 380), r.bottom + 6, { minWidth: Math.max(340, r.width), flip: true });
@@ -246,11 +279,11 @@
     const splash = window.AilaSplash;
     try {
     if (splash) splash.say('正在准备本地工作台…');
-    AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
+    AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], instances: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
     AS.applyPrefs(); document.body.classList.toggle('sidebar-hidden', !!state.ui.sidebarHidden);
-    $('#sidebarToggle').innerHTML = icon('sidebar'); $('#topUpdateBtn .pill-ico').innerHTML = icon('refresh'); $('#discoverBtn').innerHTML = icon('search'); $('#downloadsBtn').insertAdjacentHTML('afterbegin', icon('download')); $('#topSettingsBtn').innerHTML = icon('settings'); $('#modelPicker .picker-chev').innerHTML = icon('chevrondown');
+    $('#sidebarToggle').innerHTML = icon('sidebar'); $('#topUpdateBtn .pill-ico').innerHTML = icon('refresh'); $('#discoverBtn').innerHTML = icon('search'); $('#downloadsBtn').insertAdjacentHTML('afterbegin', icon('download')); $('#modelPicker .picker-chev').innerHTML = icon('chevrondown');
     $$('#topTabs .tab').forEach(t => { t.querySelector('.tab-ico').innerHTML = icon(t.dataset.view === 'chat' ? 'chat' : t.dataset.view === 'server' ? 'server' : 'library'); t.onclick = () => AS.showView(t.dataset.view); });
-    $('#sidebarToggle').onclick = AS.toggleSidebar; $('#topSettingsBtn').onclick = () => AS.openSettings('general'); $('#discoverBtn').onclick = () => { if (state.view === 'discover') AS.showView('chat'); else { AS.discover.searched = false; AS.showView('discover'); } };
+    $('#sidebarToggle').onclick = AS.toggleSidebar; $('#discoverBtn').onclick = () => { if (state.view === 'discover') AS.showView('chat'); else { AS.discover.searched = false; AS.showView('discover'); } };
     $('#downloadsBtn').onclick = e => { e.stopPropagation(); AS.openSettings.update = AS.openSettings.update; AS.toggleDownloads(); }; $('#topUpdateBtn').onclick = () => AS.openSettings('general'); $('#modelPicker').onclick = AS.openModelMenu;
     AS.bindChatGlobal(); AS.renderSidebar(); AS.showView(state.view);
     try { const v = await AS.api('/api/version'); AS.version = v.version || AS.version; $('#versionLabel').textContent = AS.version; document.title = 'Aila Studio ' + AS.version; } catch (_) {}

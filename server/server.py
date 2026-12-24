@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -28,7 +29,11 @@ from contextlib import contextmanager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import studio_ext as ext
 import download_manager
+import general_settings as general_store
 import mcp_config
+import recycle_bin
+import reasoning_split
+import runtime_manager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -43,6 +48,7 @@ DFLASH_DRAFT_DIR_NAME = "Qwen4-35B-A3B-Dflash2"
 DEFAULT_ENGINE_READY_TIMEOUT = 900.0
 MAX_ENGINE_READY_TIMEOUT = 86400.0
 MAX_ERROR_BODY_DRAIN = 64 * 1024
+FEEDBACK_URL = "https://github.com/xiaoxinmeng/AilaStudio/issues/new"
 ROOT = Path(__file__).resolve().parent
 RUNTIME_DIR = Path(os.environ.get("AILI_RUNTIME_DIR", str(ROOT.parent))).resolve()
 WEB_ROOT = Path(os.environ.get("AILI_WEB_ROOT", str(RUNTIME_DIR / "web"))).resolve()
@@ -52,7 +58,10 @@ SETTINGS_PATH = DATA_DIR / "settings.json"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 SAMPLING_KEYS = ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "repetition_penalty", "min_p", "cpu_threads", "stop", "enable_thinking", "max_thinking_tokens", "reasoning_effort")
-FORWARD_KEYS = ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "repetition_penalty", "min_p", "stop", "enable_thinking", "max_thinking_tokens", "reasoning_effort")
+FORWARD_KEYS = ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "repetition_penalty", "min_p", "stop", "enable_thinking", "max_thinking_tokens", "reasoning_effort", "stream_options")
+# Non-standard sampling extensions are best-effort. If an engine explicitly rejects one,
+# retry without that field and remember the capability for this engine process.
+OPTIONAL_FORWARD_KEYS = frozenset(("top_k", "repetition_penalty", "min_p", "enable_thinking", "max_thinking_tokens", "reasoning_effort", "stream_options"))
 SETTING_SPECS = {
     "temperature": {"type": "number", "min": 0, "max": 2, "default": 0.8},
     "top_p": {"type": "number", "min": 0, "max": 1, "default": 0.95},
@@ -64,6 +73,12 @@ SETTING_SPECS = {
     "repetition_penalty": {"type": "number", "min": 0.1, "max": 3, "default": 1.1},
     "min_p": {"type": "number", "min": 0, "max": 1, "default": 0.05},
     "cpu_threads": {"type": "integer", "min": 0, "max": 18, "default": 0, "runtime_effect": "next_engine_start"},
+    "speculative_mode": {"type": "enum", "values": ["auto", "off", "mtp", "dflash2"], "default": "auto", "runtime_effect": "next_engine_start"},
+    "mtp_max_context": {"type": "integer", "min": 2, "max": 1048576, "default": 262144, "runtime_effect": "next_engine_start"},
+    "dflash2_quant": {"type": "enum", "values": ["nf4", "q2", "q1", "q3", "bf16"], "default": "nf4", "runtime_effect": "next_engine_start"},
+    "dflash2_gpu_codebooks": {"type": "boolean", "default": False, "runtime_effect": "next_engine_start"},
+    "kv_cache_gpu": {"type": "boolean", "default": True, "runtime_effect": "next_engine_start"},
+    "separate_reasoning_content": {"type": "boolean", "default": True, "runtime_effect": "next_chat_request"},
 }
 DEFAULT_SETTINGS = {k: v["default"] for k, v in SETTING_SPECS.items()}
 
@@ -138,6 +153,10 @@ class Store:
 
     @staticmethod
     def _valid_setting(key, value, spec):
+        if spec["type"] == "enum":
+            return isinstance(value, str) and value in spec["values"]
+        if spec["type"] == "boolean":
+            return isinstance(value, bool)
         if isinstance(value, bool):
             return False
         if spec["type"] == "integer":
@@ -521,10 +540,12 @@ class AppState:
         self.store = Store()
         self.store.ensure_settings()
         self.cancels = CancelState()
+        self.unsupported_chat_fields = set()
         self.engine_lock = threading.RLock()
         self.engine_process = None
         self.engine_pid = None
         self.engine_log_path = None
+        self.engine_instances = {}
         self.engine_monitor_proc = None
         self.engine_monitor_thread = None
         self.managed = bool(args.managed_engine or env_flag("AILI_MANAGED_ENGINE"))
@@ -563,15 +584,64 @@ class AppState:
         except Exception:
             pass
         self.updater = ext.GitUpdater(DATA_DIR, VERSION)
-        self.download_dir = Path(os.environ.get("AILA_DOWNLOADS_DIR") or str(DATA_DIR / "downloads")).resolve()
+        self.logs_dir = DATA_DIR / "logs"
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.legacy_download_dir = Path(os.environ.get("AILA_DOWNLOADS_DIR") or str(DATA_DIR / "downloads")).resolve()
+        default_library = os.environ.get("AILA_MODELS_DIR") or (str(self.model_dir.parent) if self.model_dir else str(RUNTIME_DIR.parent / "models"))
+        # An explicit legacy downloads override keeps older test/portable setups isolated.
+        # Otherwise the library root is the single downloads + indexing location.
+        if os.environ.get("AILA_DOWNLOADS_DIR") and not os.environ.get("AILA_MODELS_DIR"):
+            default_library = str(self.legacy_download_dir)
+        self.general_settings = general_store.GeneralSettings(DATA_DIR, Path(default_library).resolve())
+        self.models_root = self.general_settings.models_dir
+        self.download_dir = self.models_root
         self.downloads = download_manager.DownloadManager(
-            self.download_dir,
+            self.models_root,
             state_path=DATA_DIR / "downloads-state.json",
             allowed_hosts=download_manager.HF_HOSTS,
+            legacy_roots=[self.legacy_download_dir],
         )
+        # The official engine is distributed separately from Aila Studio. Runtime
+        # state is persisted here and consumed again on the next launch.
+        self.runtime = runtime_manager.RuntimeManager(DATA_DIR, self)
         self.system_cache = {}
         self.log("Aila Studio control plane listening on http://%s:%s" % (self.host, self.port))
         self.log("OpenAI-compatible bridge available at /v1/chat/completions")
+
+    def general_info(self):
+        models_dir = str(self.downloads.download_dir)
+        return {
+            "ok": True, "models_dir": models_dir, "downloads_dir": models_dir,
+            "app_home": str(DATA_DIR), "logs_dir": str(self.logs_dir),
+            "feedback_url": FEEDBACK_URL, "version": VERSION,
+            "legacy_download_dir": str(self.legacy_download_dir),
+            "proxy_url": download_manager.HF_PROXY_BASE,
+        }
+
+    def open_app_logs(self):
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(self.logs_dir))
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(self.logs_dir)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True, "path": str(self.logs_dir)}
+
+    def set_models_directory(self, value):
+        target = general_store.GeneralSettings.validate_directory(value)
+        with self.downloads.lock:
+            previous_root = self.models_root
+            previous_downloads = self.downloads.download_dir
+            self.downloads.retarget(target)
+            try:
+                self.general_settings.save_models_dir(str(target))
+            except Exception:
+                self.downloads.retarget(previous_downloads)
+                self.models_root = previous_root
+                raise
+            self.models_root = target
+            self.download_dir = target
+        self.log("Models directory changed: " + str(target))
+        return self.general_info()
 
     def log(self, message, level="info"):
         with self.log_lock:
@@ -581,6 +651,15 @@ class AppState:
             self.logs.append(entry)
             del self.logs[:-400]
         stderr_log(str(message))
+
+    def note_unsupported_chat_field(self, field):
+        if field not in OPTIONAL_FORWARD_KEYS:
+            return
+        with self.log_lock:
+            fresh = field not in self.unsupported_chat_fields
+            self.unsupported_chat_fields.add(field)
+        if fresh:
+            self.log("Engine rejected optional chat field %s; omitting it for this engine." % field)
 
     def set_server_enabled(self, enabled):
         if not isinstance(enabled, bool):
@@ -626,6 +705,21 @@ class AppState:
         return {"name": NAME, "version": VERSION, "ok": True}
 
     def list_models(self):
+        if self.managed:
+            with self.engine_lock:
+                ready_records = [rec for rec in self.engine_instances.values() if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready"]
+            if ready_records:
+                items = []
+                for rec in ready_records:
+                    st = rec.get("status") or {}
+                    health = st.get("health") or {}
+                    item = {"id": rec["model_id"], "object": "model", "owned_by": "aili-studio", "name": rec["model_id"], "configured": rec["model_id"] == self.engine_model_id, "port": rec.get("port")}
+                    if health.get("context_tokens") is not None:
+                        item["context_length"] = health.get("context_tokens")
+                    if health.get("max_sessions") is not None:
+                        item["max_sessions"] = health.get("max_sessions")
+                    items.append(item)
+                return {"object": "list", "data": items}
         upstream = self.fetch_models()
         if upstream is not None:
             return upstream
@@ -651,17 +745,20 @@ class AppState:
 
     def engine_status_payload(self):
         with self.engine_lock:
-            payload = dict(self.engine_status)
+            if self.managed:
+                rep = self._representative_engine_locked()
+                payload = dict(rep.get("status") or {}) if rep is not None else dict(self.engine_status)
+                payload["instances"] = [dict(rec.get("status") or {}) for rec in self.engine_instances.values()]
+            else:
+                payload = dict(self.engine_status)
         if not self.managed:
             # A development/bridge process can still be attached to an engine started elsewhere.
             # Probe /health read-only: never adopt, restart, or stop that external process.
             try:
-                with OPENER.open(urllib.request.Request(self.engine_url + "/health"), timeout=1.0) as resp:
-                    code = resp.getcode()
-                    health = json.loads(resp.read().decode("utf-8", "replace"))
-                    health = health if isinstance(health, dict) else {}
-            except urllib.error.HTTPError as exc:
-                code, health = exc.code, {}
+                # HTTP 503 carries the engine's real {"initializing": true,
+                # "init_stage": "loading_llm"} payload. Keep that body instead
+                # of replacing a loading engine with an empty error object.
+                code, health = engine_health(self.engine_host, self.engine_port, timeout=1.0)
             except Exception:
                 code, health = 0, {}
             state, reason = classify_engine_health(code, health)
@@ -669,37 +766,140 @@ class AppState:
                 payload.update(status="ready", state="ready", ready=True, reason="external_engine_ready", health=health, health_code=code)
             elif state == "loading":
                 payload.update(status="loading", state="loading", ready=False, reason="external_engine_loading", health=health, health_code=code)
+            else:
+                payload.update(status="unmanaged", state="unmanaged", ready=False, managed=False, reason=reason if code in (200, 503) else "no_engine_started_by_aili", health=health or None, health_code=code or None)
         payload["uptime_seconds"] = round(time.time() - self.started_at, 3)
         return payload
 
-    def start_managed_engine(self):
-        with self.engine_lock:
-            if owned_process_alive(self.engine_process, self.engine_pid):
-                return {"ok": True, "managed": True, "pid": self.engine_pid, "message": "engine already started by Aila Ui", "state": self.engine_status.get("state")}
-            if port_is_open(self.engine_host, self.engine_port):
-                self.engine_status.update(status="unmanaged", state="unmanaged", ready=False, managed=False, reason="external_engine_port_in_use", pid=None)
-                raise ApiError(409, "engine_port_in_use", "engine port already has a listener; refusing to kill an external engine")
-            if self.engine_exe is None or not self.engine_exe.is_file():
-                raise ApiError(500, "engine_exe_missing", "managed engine executable not found: " + str(self.engine_exe))
+    def _managed_model_spec(self, model_id=None):
+        requested = str(model_id).strip() if model_id is not None else ""
+        if not requested or requested == self.engine_model_id:
             if self.model_dir is None or not self.model_dir.is_dir():
                 raise ApiError(500, "model_dir_missing", "managed model directory not found: " + str(self.model_dir))
-            if self.dflash_model_dir is None or not (self.dflash_model_dir / "config.json").is_file() or not (self.dflash_model_dir / "model.safetensors").is_file():
-                raise ApiError(500, "dflash_model_missing", "managed DFlash 2 drafter not found: " + str(self.dflash_model_dir))
-            self.engine_log_path = DATA_DIR / "logs" / "engine.log"
-            self.engine_log_path.parent.mkdir(parents=True, exist_ok=True)
+            return self.engine_model_id, self.model_dir
+        scanned = ext.scan_library(self.models_root, str(self.model_dir or ""), str(self.dflash_model_dir or ""), str(self.legacy_download_dir))
+        model = next((m for m in scanned.get("models", []) if m.get("id") == requested), None)
+        if model is None:
+            raise ApiError(404, "model_not_found", "model is not present in the local library: " + requested)
+        if model.get("type") != "LLM":
+            raise ApiError(400, "model_not_loadable", "only language models can be chat engines; companion models are managed by their parent model")
+        path = resolve_runtime_path(model.get("path"), RUNTIME_DIR)
+        if path is None or not (path / "config.json").is_file():
+            raise ApiError(404, "model_not_found", "model configuration is missing: " + requested)
+        return requested, path
+
+    def _engine_record(self, model_id, model_dir, port):
+        primary = str(model_id) == str(self.engine_model_id) and Path(model_dir).resolve() == Path(self.model_dir).resolve() if self.model_dir is not None else False
+        logs = DATA_DIR / "logs"
+        if primary:
+            log_path = logs / "engine.log"
+            process_log = logs / "engine-process.log"
+        else:
+            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(model_id))[:64] or "model"
+            log_path = logs / ("engine-" + safe + "-" + str(port) + ".log")
+            process_log = logs / ("engine-" + safe + "-" + str(port) + "-process.log")
+        url = "http://" + str(self.engine_host) + ":" + str(port)
+        return {
+            "model_id": str(model_id), "model_dir": str(model_dir), "port": int(port), "url": url,
+            "proc": None, "pid": None, "log_path": log_path, "process_log": process_log,
+            "monitor_proc": None, "monitor_thread": None,
+            "status": {
+                "status": "offline", "state": "offline", "ready": False, "managed": True,
+                "reason": "not_started", "pid": None, "model_id": str(model_id), "model_dir": str(model_dir),
+                "model": str(model_dir), "host": self.engine_host, "port": int(port), "url": url,
+                "models_url": url + "/v1/models", "log_file": str(log_path),
+            },
+        }
+
+    def _representative_engine_locked(self):
+        records = list(self.engine_instances.values())
+        if not records:
+            return None
+        def rank(rec):
+            st = rec.get("status") or {}
+            ready = bool(st.get("ready")) and st.get("state") == "ready"
+            loading = st.get("state") == "loading"
+            preferred = 0 if rec.get("model_id") == self.engine_model_id else 1
+            return (0 if ready else 1 if loading else 2, preferred)
+        return min(records, key=rank)
+
+    def _sync_engine_aliases(self):
+        rep = self._representative_engine_locked()
+        if rep is None:
+            self.engine_process = None
+            self.engine_pid = None
+            self.engine_log_path = None
+            self.engine_status = {
+                "status": "offline", "state": "offline", "ready": False, "managed": False,
+                "reason": "stopped_by_aili", "pid": None, "host": self.engine_host, "port": self.engine_port,
+                "model_id": self.engine_model_id, "models_url": "http://" + str(self.engine_host) + ":" + str(self.engine_port) + "/v1/models",
+            }
+            return
+        self.engine_process = rep.get("proc")
+        self.engine_pid = rep.get("pid")
+        self.engine_log_path = rep.get("log_path")
+        self.engine_status = dict(rep.get("status") or {})
+
+    def _allocate_engine_port(self, model_id):
+        used = {rec.get("port") for mid, rec in self.engine_instances.items() if mid != model_id}
+        candidates = [self.engine_port] + [p for p in range(self.engine_port + 1, min(self.engine_port + 32, 65535) + 1)]
+        for port in candidates:
+            if port in used or port_is_open(self.engine_host, port):
+                continue
+            return port
+        if port_is_open(self.engine_host, self.engine_port):
+            raise ApiError(409, "engine_port_in_use", "engine port already has a listener; refusing to kill an external engine")
+        raise ApiError(409, "engine_ports_exhausted", "no free managed engine port is available near " + str(self.engine_port))
+
+    def start_managed_engine(self, model_id=None):
+        if not self.runtime.config.get("native_protocol", True):
+            raise ApiError(409, "native_protocol_disabled", "Aila native engine protocol is disabled in Runtime Settings")
+        requested, model_dir = self._managed_model_spec(model_id)
+        with self.engine_lock:
+            existing = self.engine_instances.get(requested)
+            if existing and owned_process_alive(existing.get("proc"), existing.get("pid")):
+                return {"ok": True, "managed": True, "pid": existing.get("pid"), "model_id": requested, "message": "engine already started by Aila Ui", "state": existing.get("status", {}).get("state")}
+            if existing:
+                self.engine_instances.pop(requested, None)
+            if self.engine_exe is None or not self.engine_exe.is_file():
+                raise ApiError(500, "engine_exe_missing", "managed engine executable not found: " + str(self.engine_exe))
+            if model_dir is None or not model_dir.is_dir():
+                raise ApiError(500, "model_dir_missing", "managed model directory not found: " + str(model_dir))
+            port = self._allocate_engine_port(requested)
+            rec = self._engine_record(requested, model_dir, port)
+            rec["log_path"].parent.mkdir(parents=True, exist_ok=True)
             args = [
                 str(self.engine_exe),
-                "--model", str(self.model_dir),
-                "--model-id", self.engine_model_id,
+                "--model", str(model_dir),
+                "--model-id", requested,
                 "--host", str(self.engine_host),
-                "--port", str(self.engine_port),
-                "--log-file", str(self.engine_log_path),
+                "--port", str(port),
+                "--log-file", str(rec["log_path"]),
+                "--log-level", str(self.runtime.config.get("log_level") or "info"),
             ]
-            # DFlash 2 replaces built-in MTP for text-only requests, using the
-            # separately installed official BF16 checkpoint with its default
-            # online NF4 quantization and host-side selector codebooks.
-            args.extend(["--dflash2-model", str(self.dflash_model_dir)])
+            # DFlash 2 is a companion of the configured parent model only.
+            is_primary = requested == self.engine_model_id and Path(model_dir).resolve() == Path(self.model_dir).resolve()
+            draft_ready = bool(is_primary and self.dflash_model_dir is not None and (self.dflash_model_dir / "config.json").is_file() and (self.dflash_model_dir / "model.safetensors").is_file())
             prefs = self.store.get_settings()
+            spec_mode = str(prefs.get("speculative_mode") or "auto")
+            if spec_mode not in ("auto", "off", "mtp", "dflash2"):
+                raise ApiError(400, "invalid_speculative_mode", "unsupported speculative decoding mode: " + spec_mode)
+            if spec_mode == "dflash2" and is_primary and not draft_ready:
+                raise ApiError(409, "draft_model_unavailable", "DFlash 2 was selected but no valid draft model is configured in Runtime Settings")
+            if spec_mode == "off":
+                args.append("--no-mtp")
+            elif spec_mode == "mtp":
+                mtp_max = int(prefs.get("mtp_max_context") or 262144)
+                if mtp_max < 2 or mtp_max > 1048576:
+                    raise ApiError(400, "invalid_mtp_max_context", "mtp_max_context must be between 2 and 1048576")
+                args.extend(["--mtp=on", "--mtp-max-context", str(mtp_max)])
+            elif draft_ready and spec_mode in ("auto", "dflash2"):
+                quant = str(prefs.get("dflash2_quant") or "nf4")
+                if quant not in ("nf4", "q2", "q1", "q3", "bf16"):
+                    raise ApiError(400, "invalid_dflash2_quant", "unsupported DFlash 2 draft precision: " + quant)
+                args.extend(["--dflash2-model", str(self.dflash_model_dir), "--dflash2-quant", quant])
+                if prefs.get("dflash2_gpu_codebooks") is True:
+                    args.append("--dflash2-gpu-codebooks")
             launch_context = int(prefs.get("context_length") or 4096)
             cpu_threads = int(prefs.get("cpu_threads") or 0)
             if launch_context != 4096:
@@ -708,30 +908,27 @@ class AppState:
                 args.extend(["--cpu-threads", str(cpu_threads)])
             clean_env = dict(os.environ)
             clean_env["PYTHONUTF8"] = "1"
+            if prefs.get("kv_cache_gpu", True) is True:
+                clean_env["AILA_Q4E_KV_STREAM"] = "0"
+                clean_env["AILA_Q35_KV_OFFLOAD"] = "0"
+            else:
+                clean_env["AILA_Q4E_KV_STREAM"] = "1"
+                clean_env["AILA_Q35_KV_OFFLOAD"] = "1"
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            log_handle = open(DATA_DIR / "logs" / "engine-process.log", "ab", buffering=0)
-            try:
-                proc = subprocess.Popen(
-                    args,
-                    cwd=str(self.engine_exe.parent),
-                    env=clean_env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_handle,
-                    stderr=subprocess.STDOUT,
-                    creationflags=flags,
-                    close_fds=True,
-                )
-            finally:
-                log_handle.close()
-            self.engine_process = proc
-            self.engine_pid = proc.pid
-            self.engine_status.update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, log_file=str(self.engine_log_path), args=args, model=str(self.model_dir))
-            # No proprietary priority boosting or scheduling overrides.
-            stderr_log("managed_engine_started pid=" + str(proc.pid) + " port=" + str(self.engine_port))
-            self.log("Managed engine starting: %s (pid %s, context %s)" % (self.engine_model_id, proc.pid, launch_context))
-        return {"ok": True, "managed": True, "pid": self.engine_pid, "message": "engine loading", "state": "loading"}
+            with open(rec["process_log"], "ab", buffering=0) as log_handle:
+                proc = subprocess.Popen(args, cwd=str(self.engine_exe.parent), env=clean_env, stdin=subprocess.DEVNULL, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, close_fds=True)
+            rec["proc"] = proc
+            rec["pid"] = proc.pid
+            with self.log_lock:
+                self.unsupported_chat_fields.clear()
+            rec["status"].update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, log_file=str(rec["log_path"]), args=args, model=str(model_dir), model_id=requested, model_dir=str(model_dir), port=port, url=rec["url"], models_url=rec["url"] + "/v1/models", health=None, health_code=None)
+            self.engine_instances[requested] = rec
+            self._sync_engine_aliases()
+            stderr_log("managed_engine_started model=" + requested + " pid=" + str(proc.pid) + " port=" + str(port))
+            self.log("Managed engine starting: %s (pid %s, port %s, context %s)" % (requested, proc.pid, port, launch_context))
+        return {"ok": True, "managed": True, "pid": proc.pid, "model_id": requested, "port": port, "message": "engine loading", "state": "loading"}
 
-    def wait_for_engine_ready(self, timeout=None):
+    def wait_for_engine_ready(self, timeout=None, model_id=None, proc=None, pid=None):
         raw_timeout = self.engine_ready_timeout if timeout is None else timeout
         if isinstance(raw_timeout, bool):
             raise ApiError(400, "bad_timeout", "timeout must be a positive finite number")
@@ -742,109 +939,124 @@ class AppState:
         if not math.isfinite(effective_timeout) or effective_timeout <= 0 or effective_timeout > MAX_ENGINE_READY_TIMEOUT:
             raise ApiError(400, "bad_timeout", "timeout must be a positive finite number up to " + str(int(MAX_ENGINE_READY_TIMEOUT)) + " seconds")
         with self.engine_lock:
-            proc = self.engine_process
-            pid = self.engine_pid
+            rec = self.engine_instances.get(str(model_id)) if model_id is not None else None
+            if rec is None and model_id is None:
+                rec = self.engine_instances.get(self.engine_model_id) or self._representative_engine_locked()
+            if rec is None:
+                raise ApiError(409, "engine_not_running", "no managed engine is running")
+            target_id = rec["model_id"]
+            if proc is None:
+                proc = rec.get("proc")
+            if pid is None:
+                pid = rec.get("pid")
+            port = rec.get("port")
         if proc is None or not pid:
             raise ApiError(409, "engine_not_running", "no managed engine is running")
         deadline = time.monotonic() + effective_timeout
         while True:
             if not owned_process_alive(proc, pid):
                 with self.engine_lock:
-                    if self.engine_process is proc and self.engine_pid == pid:
-                        self.engine_status.update(status="error", state="error", ready=False, managed=True, reason="engine_process_exited", pid=pid)
+                    current = self.engine_instances.get(target_id)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
+                        current["status"].update(status="error", state="error", ready=False, managed=True, reason="engine_process_exited", pid=pid)
+                        self._sync_engine_aliases()
                 raise ApiError(500, "engine_exited", "managed engine process exited during model loading")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            code, payload = engine_health(self.engine_host, self.engine_port, timeout=max(0.01, min(2.0, remaining)))
+            code, payload = engine_health(self.engine_host, port, timeout=max(0.01, min(2.0, remaining)))
             state, reason = classify_engine_health(code, payload)
             if state == "ready":
                 with self.engine_lock:
-                    if self.engine_process is proc and self.engine_pid == pid:
-                        self.engine_status.update(status="ready", state="ready", ready=True, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
-                stderr_log("managed_engine_ready pid=" + str(pid) + " port=" + str(self.engine_port))
-                self.log("Model ready: %s on port %s" % (self.engine_model_id, self.engine_port))
+                    current = self.engine_instances.get(target_id)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
+                        current["status"].update(status="ready", state="ready", ready=True, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
+                        self._sync_engine_aliases()
+                stderr_log("managed_engine_ready model=" + target_id + " pid=" + str(pid) + " port=" + str(port))
+                self.log("Model ready: %s on port %s" % (target_id, port))
                 return self.engine_status_payload()
             if state == "loading":
                 with self.engine_lock:
-                    if self.engine_process is proc and self.engine_pid == pid:
-                        self.engine_status.update(status="loading", state="loading", ready=False, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
+                    current = self.engine_instances.get(target_id)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
+                        current["status"].update(status="loading", state="loading", ready=False, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
+                        self._sync_engine_aliases()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(0.5, remaining))
         with self.engine_lock:
-            if self.engine_process is proc and self.engine_pid == pid:
-                self.engine_status.update(status="error", state="error", ready=False, managed=True, reason="ready_timeout", pid=pid)
+            current = self.engine_instances.get(target_id)
+            if current is rec and current.get("proc") is proc and current.get("pid") == pid:
+                current["status"].update(status="error", state="error", ready=False, managed=True, reason="ready_timeout", pid=pid)
+                self._sync_engine_aliases()
         raise ApiError(504, "engine_ready_timeout", "managed engine did not become ready within " + str(effective_timeout) + " seconds")
 
-    def ensure_engine_monitor(self):
+    def ensure_engine_monitor(self, model_id=None):
+        threads = []
         with self.engine_lock:
-            proc = self.engine_process
-            pid = self.engine_pid
-            if not self.managed or proc is None or not pid:
-                return None
-            thread = self.engine_monitor_thread
-            if self.engine_monitor_proc is proc and thread is not None and thread.is_alive():
-                return thread
-            thread = threading.Thread(target=self.monitor_engine_ready, args=(proc, pid), daemon=True, name="aili-engine-ready-monitor")
-            self.engine_monitor_proc = proc
-            self.engine_monitor_thread = thread
+            records = [self.engine_instances.get(str(model_id))] if model_id is not None else list(self.engine_instances.values())
+            for rec in records:
+                if not self.managed or not rec:
+                    continue
+                proc, pid = rec.get("proc"), rec.get("pid")
+                thread = rec.get("monitor_thread")
+                if proc is None or not pid or (rec.get("monitor_proc") is proc and thread is not None and thread.is_alive()):
+                    continue
+                thread = threading.Thread(target=self.monitor_engine_ready, args=(proc, pid, rec["model_id"]), daemon=True, name="aili-engine-ready-monitor")
+                rec["monitor_proc"] = proc
+                rec["monitor_thread"] = thread
+                threads.append(thread)
+        for thread in threads:
             thread.start()
-            return thread
 
-    def monitor_engine_ready(self, proc=None, pid=None):
-        with self.engine_lock:
-            if proc is None:
-                proc = self.engine_process
-            if pid is None:
-                pid = self.engine_pid
+    def monitor_engine_ready(self, proc=None, pid=None, model_id=None):
         if not self.managed or proc is None or not pid:
             return
-        try:
-            self.wait_for_engine_ready()
-        except ApiError as exc:
+        target_id = model_id
+        if target_id is None:
             with self.engine_lock:
-                current = self.engine_process
-                current_pid = self.engine_pid
-            if current is proc and current_pid == pid:
-                stderr_log("managed_engine_monitor_error: " + exc.code + " " + exc.message)
+                for mid, rec in self.engine_instances.items():
+                    if rec.get("proc") is proc and rec.get("pid") == pid:
+                        target_id = mid
+                        break
+        if target_id is None:
+            return
+        try:
+            self.wait_for_engine_ready(model_id=target_id, proc=proc, pid=pid)
+        except ApiError as exc:
+            stderr_log("managed_engine_monitor_error model=" + str(target_id) + ": " + exc.code + " " + exc.message)
         except Exception as exc:
-            stderr_log("managed_engine_monitor_failed: " + repr(exc))
+            stderr_log("managed_engine_monitor_failed model=" + str(target_id) + ": " + repr(exc))
 
-    def stop_managed_engine(self):
-        with self.engine_lock:
-            pid = self.engine_pid
-            proc = self.engine_process
-            if proc is None or not pid:
-                self.engine_status.update(status="unmanaged", state="unmanaged", ready=False, managed=False, reason="no_engine_started_by_aili", pid=None)
-                return {"ok": True, "managed": False, "message": "no engine started by Aila Ui"}
-            if not process_is_alive(pid):
-                self.engine_process = None
-                self.engine_pid = None
-                self.engine_status.update(status="offline", state="offline", ready=False, managed=False, reason="already_stopped", pid=None)
-                return {"ok": True, "managed": True, "message": "engine already stopped"}
-            try:
-                if os.name == "nt":
-                    proc.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    proc.terminate()
-            except Exception:
-                pass
+    def _stop_record(self, rec):
+        mid = rec["model_id"]
+        proc, pid = rec.get("proc"), rec.get("pid")
+        if proc is None or not pid or not owned_process_alive(proc, pid):
+            with self.engine_lock:
+                if self.engine_instances.get(mid) is rec:
+                    self.engine_instances.pop(mid, None)
+                    self._sync_engine_aliases()
+            return {"ok": True, "managed": True, "model_id": mid, "message": "engine already stopped"}
+        try:
+            if os.name == "nt":
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                proc.terminate()
+        except Exception:
+            pass
         deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             if not owned_process_alive(proc, pid):
                 with self.engine_lock:
-                    self.engine_process = None
-                    self.engine_pid = None
-                    self.engine_status.update(status="offline", state="offline", ready=False, managed=False, reason="stopped_by_aili", pid=None)
-                stderr_log("managed_engine_stopped pid=" + str(pid))
-                return {"ok": True, "managed": True, "message": "engine stopped"}
+                    if self.engine_instances.get(mid) is rec:
+                        self.engine_instances.pop(mid, None)
+                        self._sync_engine_aliases()
+                stderr_log("managed_engine_stopped model=" + mid + " pid=" + str(pid))
+                return {"ok": True, "managed": True, "model_id": mid, "message": "engine stopped"}
             time.sleep(0.2)
-        with self.engine_lock:
-            still_owned = self.engine_process is proc and owned_process_alive(proc, pid)
-        if still_owned:
-            stderr_log("managed_engine_stop_graceful_timeout pid=" + str(pid) + "; forcing owned process")
+        if owned_process_alive(proc, pid):
+            stderr_log("managed_engine_stop_graceful_timeout model=" + mid + " pid=" + str(pid) + "; forcing owned process")
             if os.name == "nt":
                 try:
                     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
@@ -859,24 +1071,56 @@ class AppState:
         while time.monotonic() < deadline:
             if not owned_process_alive(proc, pid):
                 with self.engine_lock:
-                    if self.engine_process is proc:
-                        self.engine_process = None
-                        self.engine_pid = None
-                        self.engine_status.update(status="offline", state="offline", ready=False, managed=False, reason="stopped_by_aili", pid=None)
-                stderr_log("managed_engine_stopped pid=" + str(pid))
-                return {"ok": True, "managed": True, "message": "engine stopped"}
+                    if self.engine_instances.get(mid) is rec:
+                        self.engine_instances.pop(mid, None)
+                        self._sync_engine_aliases()
+                stderr_log("managed_engine_stopped model=" + mid + " pid=" + str(pid))
+                return {"ok": True, "managed": True, "model_id": mid, "message": "engine stopped"}
             time.sleep(0.2)
-        return {"ok": False, "managed": True, "message": "engine still exiting", "detail": {"pid": pid}}
+        return {"ok": False, "managed": True, "model_id": mid, "message": "engine still exiting", "detail": {"pid": pid}}
+
+    def stop_managed_engine(self, model_id=None):
+        with self.engine_lock:
+            rec = self.engine_instances.get(str(model_id)) if model_id is not None else (self.engine_instances.get(self.engine_model_id) or self._representative_engine_locked())
+            if rec is None:
+                self.engine_status.update(status="unmanaged", state="unmanaged", ready=False, managed=False, reason="no_engine_started_by_aili", pid=None)
+                return {"ok": True, "managed": False, "message": "no engine started by Aila Ui"}
+        return self._stop_record(rec)
+
+    def _stop_all_managed_engines(self):
+        with self.engine_lock:
+            records = list(self.engine_instances.values())
+        return [self._stop_record(rec) for rec in records]
+
+    def engine_target_for_model(self, model_id=None):
+        if not self.managed:
+            return self.engine_url
+        requested = str(model_id or "").strip()
+        with self.engine_lock:
+            records = list(self.engine_instances.values())
+            ready = [rec for rec in records if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready"]
+            if requested:
+                for rec in ready:
+                    if rec.get("model_id") == requested:
+                        return rec["url"]
+                raise ApiError(409, "model_not_loaded", "model is not loaded: " + requested)
+            if ready:
+                rec = next((r for r in ready if r.get("model_id") == self.engine_model_id), ready[0])
+                return rec["url"]
+        raise ApiError(503, "engine_not_ready", "no managed model is ready")
 
     def shutdown(self):
         try:
             self.downloads.shutdown()
         except Exception:
             pass
-        if self.managed and self.engine_process is not None:
-            result = self.stop_managed_engine()
-            if not result.get("ok"):
-                stderr_log("managed_engine_stop_on_shutdown_failed: " + json.dumps(result, ensure_ascii=False))
+        if self.managed:
+            with self.engine_lock:
+                model_ids = list(self.engine_instances)
+            for model_id in model_ids:
+                result = self.stop_managed_engine(model_id)
+                if not result.get("ok"):
+                    stderr_log("managed_engine_stop_on_shutdown_failed: " + json.dumps(result, ensure_ascii=False))
         if self.server:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
@@ -1191,9 +1435,11 @@ class Handler(BaseHTTPRequestHandler):
                 info["updated_at"] = now()
                 return self._send_json(200, info)
             if path == "/api/library":
-                root = os.environ.get("AILA_MODELS_DIR") or (str(self.app.model_dir.parent) if self.app.model_dir else str(RUNTIME_DIR.parent / "models"))
-                downloads = os.environ.get("AILA_DOWNLOADS_DIR") or str(DATA_DIR / "downloads")
-                return self._send_json(200, ext.scan_library(root, str(self.app.model_dir or ""), str(self.app.dflash_model_dir or ""), downloads))
+                scanned = ext.scan_library(self.app.models_root, str(self.app.model_dir or ""), str(self.app.dflash_model_dir or ""), str(self.app.legacy_download_dir))
+                scanned["downloads_dir"] = str(self.app.downloads.download_dir)
+                return self._send_json(200, scanned)
+            if path == "/api/general/info":
+                return self._send_json(200, self.app.general_info())
             if path == "/api/downloads":
                 return self._send_json(200, self.app.downloads.snapshot())
             if path == "/api/downloads/config":
@@ -1225,13 +1471,20 @@ class Handler(BaseHTTPRequestHandler):
                         "sampling": {k: self.app.store.get_settings().get(k, [] if k == "stop" else None) for k in SAMPLING_KEYS},
                         "dflash_model_dir": str(self.app.dflash_model_dir) if self.app.dflash_model_dir else None,
                         "dflash2_model": str(self.app.dflash_model_dir) if self.app.dflash_model_dir else None,
-                        "dflash2_enabled": bool(self.app.dflash_model_dir),
+                        "dflash2_enabled": bool(self.app.dflash_model_dir and (self.app.dflash_model_dir / "config.json").is_file() and (self.app.dflash_model_dir / "model.safetensors").is_file()),
+                        "dflash2_configured": bool(self.app.dflash_model_dir and (self.app.dflash_model_dir / "config.json").is_file() and (self.app.dflash_model_dir / "model.safetensors").is_file()),
                         "dflash2_flag": "--dflash2-model",
+                        "speculative_mode": self.app.store.get_settings().get("speculative_mode", "auto"),
+                        "mtp_max_context": self.app.store.get_settings().get("mtp_max_context", 262144),
+                        "dflash2_quant": self.app.store.get_settings().get("dflash2_quant", "nf4"),
+                        "dflash2_gpu_codebooks": self.app.store.get_settings().get("dflash2_gpu_codebooks", False),
                         "engine_url": self.app.engine_url,
                         "ready_timeout_seconds": self.app.engine_ready_timeout,
                         "log_file": str(self.app.engine_log_path) if self.app.engine_log_path else None,
                         "context_hot_reload": False,
                     })
+            if path == "/api/runtime":
+                return self._send_json(200, self.app.runtime.snapshot())
             if path.startswith("/api/cancel-state"):
                 rid = parse_qs(parsed.query).get("request_id", [""])[0]
                 return self._send_json(200, {"state": self.app.cancels.snapshot(rid)})
@@ -1268,6 +1521,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(503, "server_disabled", "local API server is disabled in Aila Studio")
             if path == "/api/server/toggle":
                 return self._send_json(200, self.app.set_server_enabled(body.get("enabled", True)))
+            if path == "/api/general/open-logs":
+                try:
+                    return self._send_json(200, self.app.open_app_logs())
+                except OSError as exc:
+                    raise ApiError(500, "general_open_logs_failed", str(exc))
+            if path == "/api/general/models-dir":
+                try:
+                    return self._send_json(200, self.app.set_models_directory(body.get("path")))
+                except ValueError as exc:
+                    raise ApiError(400, "general_invalid_directory", str(exc))
+                except RuntimeError as exc:
+                    raise ApiError(409, "general_downloads_active", str(exc))
+                except OSError as exc:
+                    raise ApiError(500, "general_directory_failed", str(exc))
             if path == "/api/update/check":
                 try:
                     return self._send_json(200, self.app.updater.check())
@@ -1287,7 +1554,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(400, "update_config_invalid", str(exc))
             if path == "/api/downloads":
                 try:
-                    task = self.app.downloads.create(body.get("repo"), body.get("file"), body.get("revision") or "main")
+                    use_proxy = body.get("use_proxy", False)
+                    if not isinstance(use_proxy, bool):
+                        raise ValueError("use_proxy must be a boolean")
+                    task = self.app.downloads.create(body.get("repo"), body.get("file"), body.get("revision") or "main", use_proxy=use_proxy)
                 except ValueError as exc:
                     raise ApiError(400, "download_invalid", str(exc))
                 self.app.log("Download queued: " + str(task.get("repo")) + " / " + str(task.get("file")))
@@ -1299,6 +1569,48 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(500, "download_open_failed", str(exc))
             if path == "/api/downloads/clear":
                 return self._send_json(200, self.app.downloads.clear_completed())
+            if path == "/api/runtime/check":
+                self.app.runtime.refresh()
+                return self._send_json(200, self.app.runtime.snapshot())
+            if path == "/api/runtime/configure":
+                try:
+                    return self._send_json(200, self.app.runtime.configure(body))
+                except runtime_manager.RuntimeBusy as exc:
+                    raise ApiError(409, "engine_running", str(exc))
+                except (ValueError, TypeError) as exc:
+                    raise ApiError(400, "runtime_config_invalid", str(exc))
+            if path == "/api/runtime/download":
+                try:
+                    job = self.app.runtime.start_download(body.get("version"))
+                except (ValueError, TypeError) as exc:
+                    raise ApiError(400, "runtime_download_invalid", str(exc))
+                return self._send_json(202, {"ok": True, "job": job, "runtime": self.app.runtime.snapshot()})
+            if path == "/api/runtime/select":
+                try:
+                    return self._send_json(200, self.app.runtime.select(body.get("version"), body.get("engine_exe")))
+                except runtime_manager.RuntimeBusy as exc:
+                    raise ApiError(409, "engine_running", str(exc))
+                except (ValueError, TypeError) as exc:
+                    raise ApiError(400, "runtime_select_invalid", str(exc))
+            if path == "/api/runtime/preferences":
+                subset = {k: body[k] for k in ("auto_update", "channel", "log_level", "native_protocol") if k in body}
+                try:
+                    return self._send_json(200, self.app.runtime.configure(subset))
+                except runtime_manager.RuntimeBusy as exc:
+                    raise ApiError(409, "engine_running", str(exc))
+                except (ValueError, TypeError) as exc:
+                    raise ApiError(400, "runtime_preferences_invalid", str(exc))
+            if path == "/api/runtime/reveal":
+                try:
+                    return self._send_json(200, self.app.runtime.reveal(body.get("path")))
+                except (ValueError, TypeError) as exc:
+                    raise ApiError(400, "runtime_reveal_invalid", str(exc))
+            if len(parts) == 6 and parts[1:4] == ["api", "runtime", "downloads"] and parts[5] == "cancel":
+                try:
+                    job = self.app.runtime.cancel_download(parts[4])
+                except KeyError as exc:
+                    raise ApiError(404, "runtime_download_not_found", str(exc))
+                return self._send_json(200, {"ok": True, "job": job})
             if len(parts) == 5 and parts[1:3] == ["api", "downloads"]:
                 task_id, action = parts[3], parts[4]
                 try:
@@ -1330,19 +1642,29 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.app.managed:
                     raise ApiError(409, "engine_not_managed", "managed engine lifecycle is disabled")
                 timeout = self._parse_engine_timeout(body)
-                started = self.app.start_managed_engine()
-                self.app.ensure_engine_monitor()
+                model_id = body.get("model_id")
+                if model_id is not None and (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160):
+                    raise ApiError(400, "bad_request", "model_id must be a non-empty string of at most 160 characters")
+                started = self.app.start_managed_engine(model_id)
+                target_id = started.get("model_id")
+                self.app.ensure_engine_monitor(target_id)
                 if body.get("wait", True):
-                    started["engine"] = self.app.wait_for_engine_ready(timeout)
+                    started["engine"] = self.app.wait_for_engine_ready(timeout, model_id=target_id)
                 return self._send_json(200, started)
             if path == "/api/engine/stop":
                 if not self.app.managed:
                     raise ApiError(409, "engine_not_managed", "managed engine lifecycle is disabled")
-                return self._send_json(200, self.app.stop_managed_engine())
+                model_id = body.get("model_id")
+                if model_id is not None and (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160):
+                    raise ApiError(400, "bad_request", "model_id must be a non-empty string of at most 160 characters")
+                return self._send_json(200, self.app.stop_managed_engine(model_id))
             if path == "/api/engine/wait":
                 if not self.app.managed:
                     raise ApiError(409, "engine_not_managed", "managed engine lifecycle is disabled")
-                return self._send_json(200, self.app.wait_for_engine_ready(self._parse_engine_timeout(body)))
+                model_id = body.get("model_id")
+                if model_id is not None and (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160):
+                    raise ApiError(400, "bad_request", "model_id must be a non-empty string of at most 160 characters")
+                return self._send_json(200, self.app.wait_for_engine_ready(self._parse_engine_timeout(body), model_id=model_id))
             if path == "/api/sessions":
                 return self._send_json(201, self.app.store.create_session(body.get("title"), body.get("model")))
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "messages":
@@ -1352,6 +1674,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/chat/cancel":
                 rid = str(body.get("request_id") or "")
                 return self._send_json(200, {"ok": self.app.cancels.cancel(rid), "request_id": rid})
+            if path == "/api/recycle-bin/move":
+                try:
+                    result = recycle_bin.move_record(DATA_DIR, body.get("kind"), body.get("item"))
+                except ValueError as exc:
+                    raise ApiError(400, "recycle_bin_invalid", str(exc))
+                except recycle_bin.RecycleBinError as exc:
+                    raise ApiError(500, "recycle_bin_failed", str(exc))
+                except OSError as exc:
+                    raise ApiError(500, "recycle_bin_io_failed", str(exc))
+                self.app.log("Moved deleted %s to Windows Recycle Bin: %s" % (result["kind"], result["id"]))
+                return self._send_json(200, result)
             if len(parts) == 5 and parts[1:3] == ["api", "sessions"] and parts[4] == "stop":
                 cancelled = self.app.cancels.cancel_session(parts[3])
                 return self._send_json(200, {"ok": True, "session_id": parts[3], "cancelled": cancelled})
@@ -1416,6 +1749,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "bad_request", "messages[%d].content must be a string or content-part array" % index)
         if not isinstance(body.get("stream", False), bool):
             raise ApiError(400, "bad_request", "stream must be a boolean")
+        if "stream_options" in body:
+            stream_options = body["stream_options"]
+            if (not isinstance(stream_options, dict)
+                    or set(stream_options) != {"include_usage"}
+                    or not isinstance(stream_options.get("include_usage"), bool)):
+                raise ApiError(400, "bad_request", "stream_options must be an object containing only boolean include_usage")
         for key in ("model", "session_id", "request_id", "reasoning_effort"):
             if key in body and body[key] is not None and (not isinstance(body[key], str) or len(body[key]) > 160):
                 raise ApiError(400, "bad_request", key + " must be a string of at most 160 characters")
@@ -1471,11 +1810,17 @@ class Handler(BaseHTTPRequestHandler):
             for key in FORWARD_KEYS:
                 if key in body:
                     payload[key] = body[key]
+            with self.app.log_lock:
+                unsupported_fields = tuple(self.app.unsupported_chat_fields)
+            for key in unsupported_fields:
+                payload.pop(key, None)
             self.app.log("Chat request started (" + str(payload["model"]) + ", stream=" + str(payload["stream"]).lower() + ")")
             if payload["stream"]:
                 return self._send_sse(self.stream_upstream(payload, request_id, event, session_id))
             result = self.request_upstream(payload, event, request_id)
             self.app.log("Chat request completed (" + str(payload["model"]) + ")")
+            if self.app.store.get_settings().get("separate_reasoning_content", True) is True:
+                reasoning_split.separate_nonstream_result(result)
             if session_id and not event.is_set():
                 text = extract_text(result)
                 usage = extract_usage(result)
@@ -1494,7 +1839,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(exc, ApiError):
             return exc.code, exc.message
         if isinstance(exc, urllib.error.HTTPError):
-            detail = exc.read().decode("utf-8", "replace")[:500] if hasattr(exc, "read") else ""
+            cached = getattr(exc, "_aila_detail", None)
+            detail = cached[:500] if cached is not None else (exc.read().decode("utf-8", "replace")[:500] if hasattr(exc, "read") else "")
             message = "inference engine returned HTTP " + str(exc.code)
             if detail:
                 message += ": " + detail
@@ -1508,15 +1854,49 @@ class Handler(BaseHTTPRequestHandler):
     def upstream_request(self, payload):
         data = json_bytes(payload)
         return urllib.request.Request(
-            self.app.engine_url + "/v1/chat/completions",
+            self.app.engine_target_for_model(payload.get("model")) + "/v1/chat/completions",
             data=data,
             headers=self.app.headers(),
             method="POST",
         )
 
+    def drop_unsupported_optional_field(self, exc, payload):
+        if not isinstance(exc, urllib.error.HTTPError) or exc.code != 400:
+            return False
+        try:
+            raw = exc.read()
+            detail = raw.decode("utf-8", "replace")
+        except Exception:
+            return False
+        try:
+            exc._aila_detail = detail
+        except Exception:
+            pass
+        try:
+            error = json.loads(detail).get("error")
+        except (ValueError, AttributeError):
+            return False
+        if not isinstance(error, dict) or error.get("code") != "unsupported_parameter":
+            return False
+        field = error.get("param")
+        if not isinstance(field, str) or field not in OPTIONAL_FORWARD_KEYS or field not in payload:
+            return False
+        payload.pop(field, None)
+        self.app.note_unsupported_chat_field(field)
+        return True
+
+    def open_upstream(self, payload):
+        # Retry only when the engine explicitly identifies a rejected optional extension.
+        while True:
+            req = self.upstream_request(payload)
+            try:
+                return OPENER.open(req, timeout=300)
+            except urllib.error.HTTPError as exc:
+                if not self.drop_unsupported_optional_field(exc, payload):
+                    raise
+
     def request_upstream(self, payload, event, request_id):
-        req = self.upstream_request(payload)
-        resp = OPENER.open(req, timeout=300)
+        resp = self.open_upstream(payload)
         self.app.cancels.bind_upstream(request_id, resp, event)
         try:
             raw = resp.read().decode("utf-8")
@@ -1534,15 +1914,15 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(502, "bad_upstream", "upstream returned invalid JSON")
 
     def stream_upstream(self, payload, request_id, event, session_id):
-        req = self.upstream_request(payload)
         parts = []
         usage = {}
         finish_reason = None
         cancelled = False
         completed = False
         resp = None
+        splitter = reasoning_split.ThinkTagSplitter() if self.app.store.get_settings().get("separate_reasoning_content", True) is True else None
         try:
-            resp = OPENER.open(req, timeout=300)
+            resp = self.open_upstream(payload)
             self.app.cancels.bind_upstream(request_id, resp, event)
             for raw_line in resp:
                 if event.is_set():
@@ -1569,11 +1949,24 @@ class Handler(BaseHTTPRequestHandler):
                 relay = {}
                 piece = delta.get("content") or ""
                 reasoning_piece = delta.get("reasoning_content") or ""
-                if piece:
+                if not isinstance(piece, str):
+                    piece = ""
+                if not isinstance(reasoning_piece, str):
+                    reasoning_piece = ""
+                if splitter is not None:
+                    # Parse content incrementally: opening/closing tags may be split across SSE chunks.
+                    if piece:
+                        for channel, text in splitter.feed(piece):
+                            wire_key = "reasoning_content" if channel == "reasoning" else "content"
+                            relay[wire_key] = relay.get(wire_key, "") + text
+                            if channel == "content":
+                                parts.append(text)
+                elif piece:
                     parts.append(piece)
                     relay["content"] = piece
                 if reasoning_piece:
-                    relay["reasoning_content"] = reasoning_piece
+                    # Native reasoning stays untouched; tag-derived reasoning follows it if both occur.
+                    relay["reasoning_content"] = reasoning_piece + relay.get("reasoning_content", "")
                 if relay:
                     yield {"id": request_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": str(payload.get("model") or ""), "choices": [{"index": 0, "delta": relay, "finish_reason": None}]}
                 if choices and isinstance(choices[0], dict) and isinstance(choices[0].get("finish_reason"), str):
@@ -1597,6 +1990,15 @@ class Handler(BaseHTTPRequestHandler):
                     pass
         if not completed and not cancelled:
             raise ApiError(502, "upstream_stream_error", "inference engine stream ended without [DONE]")
+        if splitter is not None and not cancelled:
+            tail = {}
+            for channel, text in splitter.finish():
+                wire_key = "reasoning_content" if channel == "reasoning" else "content"
+                tail[wire_key] = tail.get(wire_key, "") + text
+                if channel == "content":
+                    parts.append(text)
+            if tail:
+                yield {"id": request_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": str(payload.get("model") or ""), "choices": [{"index": 0, "delta": tail, "finish_reason": None}]}
         if session_id and not cancelled and parts:
             self.app.store.append_message(session_id, "assistant", "".join(parts), request_id, usage)
         terminal = {"id": request_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": str(payload.get("model") or ""), "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason or "stop"}], "usage": usage}
@@ -1643,7 +2045,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(exc.status, {"error": {"code": exc.code, "message": exc.message}})
         except urllib.error.HTTPError as exc:
             self._finish_error_body()
-            detail = exc.read().decode("utf-8", "replace")[:1000]
+            cached = getattr(exc, "_aila_detail", None)
+            detail = cached[:1000] if cached is not None else exc.read().decode("utf-8", "replace")[:1000]
             self._send_json(502, {"error": {"code": "upstream_http_error", "message": "inference engine returned HTTP " + str(exc.code), "detail": detail}})
         except urllib.error.URLError as exc:
             self._finish_error_body()
@@ -1760,14 +2163,10 @@ def main(argv=None):
     if args.parent_pid > 0:
         threading.Thread(target=parent_watchdog, args=(args.parent_pid, stop, app), daemon=True, name="aili-parent-watchdog").start()
     stderr_log("listening host=" + str(args.host) + " port=" + str(server.server_address[1]) + " web_root=" + str(WEB_ROOT) + " data=" + str(DATA_DIR) + " managed_engine=" + str(app.managed))
+    # Loading is an explicit user action. Keep the managed engine stopped on startup;
+    # the picker starts one model on demand and /api/engine/start can add others.
     if app.managed:
-        try:
-            started = app.start_managed_engine()
-            stderr_log("managed_engine_start " + json.dumps(started, ensure_ascii=False))
-        except ApiError as exc:
-            stderr_log("managed_engine_start_failed: " + exc.code + " " + exc.message)
-        else:
-            app.ensure_engine_monitor()
+        stderr_log("managed_engine_autostart_disabled")
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

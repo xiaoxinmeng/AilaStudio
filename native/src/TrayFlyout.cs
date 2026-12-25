@@ -183,7 +183,7 @@ namespace AiliNative
             {
                 _web.Dock = DockStyle.Fill;
                 _web.Margin = Padding.Empty;
-                _web.DefaultBackgroundColor = Color.Transparent;
+                _web.DefaultBackgroundColor = BackColor;
                 _web.TabStop = true;
                 Controls.Add(_web);
                 _log.Write("tray flyout init begin webHandleCreated=" + _web.IsHandleCreated.ToString() + " formHandleCreated=" + IsHandleCreated.ToString());

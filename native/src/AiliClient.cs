@@ -1186,6 +1186,9 @@ namespace AiliNative
         {
             TrayFlyoutForm popup = _trayPopup;
             if (popup == null || popup.IsDisposed) { _trayPopup = null; return; }
+            // Closing is only a dismissal: keep the same warmed WebView for the next right-click.
+            // Dropping the reference here forced the next click to rebuild WebView2 from scratch.
+            if (popup.ReuseOnClose) { popup.DismissAnimated(); return; }
             try { popup.Close(); } catch { }
             _trayPopup = null;
         }

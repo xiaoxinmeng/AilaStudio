@@ -94,7 +94,7 @@ namespace AiliNative
             if (_motionTimer == null)
             {
                 _motionTimer = new Timer();
-                _motionTimer.Interval = 15;
+                _motionTimer.Interval = 12;
                 _motionTimer.Tick += OnMotionTick;
             }
             if (_outsideTimer == null)
@@ -136,10 +136,10 @@ namespace AiliNative
             _motionFrame++;
             if (_hiding)
             {
-                double t = Math.Min(1.0, _motionFrame / 7.0);
+                double t = Math.Min(1.0, _motionFrame / 5.0);
                 double eased = t * t;
                 Location = new Point(_restLocation.X, _restLocation.Y + (int)Math.Round(_direction * 5.0 * eased));
-                if (_motionFrame >= 7)
+                if (_motionFrame >= 5)
                 {
                     _motionTimer.Stop();
                     if (_outsideTimer != null) _outsideTimer.Stop();
@@ -149,11 +149,11 @@ namespace AiliNative
                 }
                 return;
             }
-            double p = Math.Min(1.0, _motionFrame / 8.0);
+            double p = Math.Min(1.0, _motionFrame / 6.0);
             double outCubic = 1.0 - Math.Pow(1.0 - p, 3.0);
             int remaining = (int)Math.Round(_direction * 8.0 * (1.0 - outCubic));
             Location = new Point(_restLocation.X, _restLocation.Y + remaining);
-            if (_motionFrame >= 8) { _motionTimer.Stop(); Location = _restLocation; }
+            if (_motionFrame >= 6) { _motionTimer.Stop(); Location = _restLocation; }
         }
 
         protected override CreateParams CreateParams

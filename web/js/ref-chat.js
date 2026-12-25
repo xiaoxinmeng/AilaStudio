@@ -1016,13 +1016,6 @@
       const e = AS.engine || {}, st = e.status || {}, h = st.health || {};
       return JSON.stringify([!!e.ready, e.loading === true, e.managed === true, e.modelsStale === true, e.modelId || '', e.model || '', e.error || '', e.state || '', (e.models || []).map(function (m) { return m && m.id; }), (e.instances || []).map(function (i) { return i && [i.model_id || i.id, i.state, !!i.ready, i.pid || '', i.progress, i.loading_progress, (i.health || {}).progress]; }), st.state || '', st.status || '', st.loading === true, st.progress, st.loading_progress, h.progress, st.memory_used_bytes, st.vram_used_bytes, st.memory_total_bytes, st.vram_total_bytes, st.error || '']);
     }
-    function engineLoading() {
-      const st = AS.engine.status || {};
-      return st.state === 'loading' || st.loading === true || AS.engine.loading === true;
-    }
-    // Only real status values: no progress is invented when the backend reports none.
-    function instanceProgress(inst) { return AS.modelRuntime.progressView(inst && inst.progress).percent; }
-    function engineProgress() { return AS.modelRuntime.progressView((AS.engine.status || {}).progress).percent; }
     function qmSize(n) {
       n = Number(n) || 0; if (n <= 0) return ''; if (n < 1024) return Math.round(n) + ' B';
       const u = ['KB', 'MB', 'GB', 'TB']; let at = -1; do { n /= 1024; at++; } while (n >= 1024 && at < u.length - 1);

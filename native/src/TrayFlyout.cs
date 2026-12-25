@@ -266,17 +266,18 @@ namespace AiliNative
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyRoundedRegion();
             try
             {
-                _dwmRounded = Environment.OSVersion.Version.Build >= 22000;
                 int pref = 2; // DWMWCP_ROUND: antialiased native rounding on Windows 11.
-                NativeMethods.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+                _dwmRounded = NativeMethods.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)) == 0;
                 Color edge = BackColor;
                 int border = edge.R | (edge.G << 8) | (edge.B << 16); // COLORREF, same as the flyout surface.
                 NativeMethods.DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
             }
-            catch { }
+            catch { _dwmRounded = false; }
+            // Decide DWM support first. Applying the legacy Region first leaves its jagged
+            // outline behind on Windows 11 even after DWM rounding is enabled.
+            ApplyRoundedRegion();
             if (!_initializationStarted)
             {
                 _initializationStarted = true;

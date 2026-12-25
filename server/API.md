@@ -7,6 +7,9 @@
 - `GET /api/health`、`GET /api/version` → 名称 `Aila Studio`、版本 `0.3.2` 与运行信息。
 - `GET /api/engine/status`、`GET /api/system`、`GET /api/server/logs?after=N` → 上游/资源/日志；外接进程只读查询，不接管、终止或伪造加载。`POST /api/engine/start|stop|wait` 仅在受管模式可用，否则 409。受管快照带单调 `revision`，实例带 `generation`、`state`、`stop_kind` 与 `progress`（`measured` / `stages` / `unknown`；未知不伪造百分比）。`stop` 先把目标原子标为 `stopping` 并返回 202/新 revision，再在后台确认自有进程树退出及端口关闭；同一代次重复 stop 幂等。`wait` 到观察时限返回 504 但不改写仍在加载的实例。`stopping` 中或仍有资源的失败实例拒绝 start（409 `engine_stopping` / `engine_cleanup_required`）。
 - `GET /api/settings`、`PUT /api/settings` → 模型与采样默认值及本机偏好；无效值 400。
+- `GET /api/model-load-configs` → 已保存的按模型加载配置；`GET|PUT|DELETE /api/model-load-configs/<model_id>` → 读取（无保存项时标明 `global-fallback`）、合并校验并原子保存、删除。配置键包括 `context_length`、`cpu_threads`、`speculative_mode`、`mtp_max_context`、`dflash2_quant`、`dflash2_gpu_codebooks`、`kv_cache_gpu` 和可选 `advanced`（`backend`、`worker`、`kv_type`、`prefill_chunk_size`、`sessions`、`decode_batch_size`、`ple_host_ram`、`env`）。`POST /api/engine/start` 可附 `load_config` 作为本次启动的覆盖快照，不落盘。
+- **按需加载**：受管模式下外部 `POST /v1/chat/completions`（或 `/api/chat/completions`）请求的模型尚未加载时，代理先启动该模型，等待原生健康就绪，再转发原始请求。启动读取该模型保存的配置；流式请求立即返回 SSE 响应头并用标准注释心跳维持连接，就绪前不产生模型 token；并发冷请求共用同一实例，不串用其他模型配置。空闲模型保持驻留，由 `/api/engine/stop` 释放。`GET /v1/models` 也列出已保存但尚未加载的本机模型，带 `loaded:false`。
+- “Remember settings”在手动加载面板勾选时保存该模型配置；不勾选则经 `load_config` 一次性覆盖，不改后端全局设置或其他模型回退值。
 - `POST /api/server/toggle`，`{enabled:boolean}` → 禁用后 `/v1/` 与对话端点返回 503，重新开启恢复。
 - `POST /api/shutdown` → 请求关闭自有后端。
 
@@ -25,6 +28,12 @@
 - `POST /api/downloads/<id>/pause|resume|cancel|retry|reveal` → 流式后台任务控制；支持带校验的 Range 续传、`.part` 临时文件、fsync 后在同一状态锁内原子发布、失败信息、重启恢复已暂停/中断任务及历史持久化（恢复后的 completed 任务保留已下载字节数与进度）。续传仅在 `.part` 有 ETag/Last-Modified 校验器时进行：请求带 `If-Range`，并校验 206 的 `Content-Range` 起点、总长及响应校验器；校验器缺失或不一致时丢弃 `.part` 从头下载，避免把旧前缀拼到新内容。
 - `DELETE /api/downloads/<id>?file=1` → 移除已结束任务；`file=1` 同时删除该任务的已发布文件。`POST /api/downloads/clear` → 清除已完成历史；`POST /api/downloads/open-dir` → 打开下载目录。
 - 下载使用用户 Windows/环境 HTTP 代理；无法连通、登录受门控或远端 4xx 都成为真实失败状态，可重试，不报告假进度。
+
+## 运行环境（Aila 官方推理引擎）
+
+- `GET /api/runtime` → 当前/已安装引擎、官方 Release 目录与后台任务；`POST /api/runtime/check` 刷新目录，`POST /api/runtime/download`，`{version:"0.4.2"}` → 202 后台下载安装，`POST /api/runtime/downloads/<version>/cancel` 取消，`POST /api/runtime/select` 选择已安装引擎，`POST /api/runtime/configure` 配置。引擎运行时生命周期配置返回 409。
+- 环境包先连官方 GitHub Release 地址；直连失败时可按顺序尝试 `AILA_RUNTIME_MIRRORS`（分号或逗号分隔的传输前缀，未设置时默认 `https://gh-proxy.com/`；设为空值只走官方源）。镜像只传输同一固定发布包，信任锚始终为官方 Release 资产摘要，每个来源独立计算 SHA-256，摘要不符、非 ZIP、中断或组件不全即拒绝该来源；全部失败返回聚合错误，取消不触发回退。
+- 安装校验并发布 `AilaServer.exe`、`AilaShared.dll`、`AilaInference.dll`、`aila_runtime/AilaWorker.exe` 官方组件布局；任务带 `source`、`attempts` 与真实字节进度，安装元数据记录校验摘要与传输来源。
 
 ## Developer、MCP 配置与更新
 

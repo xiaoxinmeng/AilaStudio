@@ -5,6 +5,17 @@
   const tr = function (key) { return AS.i18n ? AS.i18n.t(key) : key; };
   const NS = window.AilaRefChat = window.AilaRefChat || {};
   NS.version = 'chat-1';
+  // Factory targets for the load editor. A row is "modified" only when its
+  // current editor value differs from this object; trash restores the target.
+  // These are deliberately independent from persisted globals or presets.
+  const MODEL_LOAD_DEFAULTS = Object.freeze({
+    context: 4096, gpu: 24, cpu: 0, evalBatch: 2048, physicalBatch: 512, maxConcurrent: 4,
+    unifiedKV: true, contextCheckpoints: 32, reasoningBudget: '', ropeFreqBase: 'auto', ropeFreqScale: 'auto',
+    ropeFreqBaseManual: false, ropeFreqScaleManual: false, onDemand: 'auto', kvGpu: true, keepMemory: true,
+    mmap: true, seedManual: false, seed: '', speculative: 'auto', mtpMaxContext: 262144, dflash2Quant: 'nf4',
+    dflash2GpuCodebooks: false, chatTemplate: 'auto', flashAttention: true, kQuantEnabled: false, kQuantType: 'f16',
+    vQuantEnabled: false, vQuantType: 'f16', llamaOverride: false, llamaArgs: ''
+  });
   NS.integrations = NS.integrations || [];
   const PANEL_ICON = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>';
   // Hover tips replace native title bubbles so they can sit on the exact side of their trigger.
@@ -830,14 +841,19 @@
     function instanceFor(id) { return id ? runtimeView(id).instance : null; }
     function instanceReady(inst) { return !!(inst && AS.modelRuntime.phaseOf(inst) === 'ready'); }
     function instanceLoading(inst) { return !!(inst && AS.modelRuntime.phaseOf(inst) === 'loading'); }
-    function openQuickModels() {
-      const pop = $('#popRoot'), btn = $('#modelPicker');
+    let quickAnchor = null;
+    function openQuickModels(anchor) {
+      const pop = $('#popRoot');
+      const btn = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor : $('#modelPicker');
       if (!pop || !btn) return;
       const oldQuick = pop.querySelector('.ref-quick-models');
       if (oldQuick) {
         if (oldQuick.classList.contains('is-closing')) oldQuick.remove();
-        else { AS.animateDismiss(oldQuick, function () { if (pop.querySelector('.ref-quick-models') === oldQuick) pop.replaceChildren(); }); return; }
+        else if (quickAnchor === btn) { AS.animateDismiss(oldQuick, function () { if (pop.querySelector('.ref-quick-models') === oldQuick) pop.replaceChildren(); }); return; }
+        else pop.replaceChildren();
       }
+      quickAnchor = btn;
+      if (AS.closeMenus) AS.closeMenus();
       uiState();
       pop.innerHTML = '';
       if (AS.lib && !AS.lib.loaded && !AS.lib.loading) AS.fetchLibrary();
@@ -859,8 +875,13 @@
         '</div>';
       const panel = pop.firstElementChild;
       panel.style.width = width + 'px';
-      panel.style.left = Math.max(12, Math.min(r.left + r.width / 2 - width / 2, window.innerWidth - width - 12)) + 'px';
-      panel.style.top = Math.min(r.bottom + 34, Math.max(12, window.innerHeight - 120)) + 'px';
+      // The shared picker can be opened from the chat toolbar or the service
+      // toolbar. Keep the chat position unchanged; anchor other callers below
+      // their own button and align the right edge so the panel stays readable.
+      const fromOtherTrigger = btn.id !== 'modelPicker';
+      const left = fromOtherTrigger ? r.right - width : r.left + r.width / 2 - width / 2;
+      panel.style.left = Math.max(12, Math.min(left, window.innerWidth - width - 12)) + 'px';
+      panel.style.top = Math.min(r.bottom + (fromOtherTrigger ? 6 : 34), Math.max(12, window.innerHeight - 120)) + 'px';
       panel.addEventListener('mousedown', function (e) { e.stopPropagation(); });
       paintQuickModels();
       $('#qmFilter').addEventListener('input', function () { const cl = $('#qmClear'), f = $('#qmFilter'); if (cl) { const has = !!(f && f.value); cl.title = has ? '清除筛选' : '关闭'; cl.setAttribute('aria-label', cl.title); } paintQuickModels(); });
@@ -1194,35 +1215,45 @@
       const draftName = draftPath ? String(draftPath).split(/[\\/]/).filter(Boolean).pop() : '';
       const maxCtx = (model && model.context_max) || 0;
       const mem = modelMemoryUsage(model, st);
-      const ext = Object.assign({ gpu: 24, evalBatch: 2048, physicalBatch: 512, maxConcurrent: 4, contextCheckpoints: 32, unifiedKV: true, kvGpu: true, keepMemory: true, mmap: true, reasoningBudget: '', ropeFreqBase: 'auto', ropeFreqScale: 'auto', ropeFreqBaseManual: false, ropeFreqScaleManual: false, onDemand: 'auto', seedManual: false, seed: '', speculative: 'auto', mtpMaxContext: 262144, dflash2Quant: 'nf4', dflash2GpuCodebooks: false, chatTemplate: 'auto', flashAttention: true, kQuantEnabled: false, kQuantType: 'f16', vQuantEnabled: false, vQuantType: 'f16', llamaOverride: false, llamaArgs: '' }, saved.extras || {});
+      const ext = Object.assign({}, MODEL_LOAD_DEFAULTS, saved.extras || {});
+      delete ext.context; delete ext.cpu;
       // Speculative decoding is executed by the real Aila engine. Its saved launch settings are authoritative; the other advanced rows above remain local UI preferences.
       ext.speculative = settings.speculative_mode || 'auto';
       ext.mtpMaxContext = settings.mtp_max_context != null ? settings.mtp_max_context : 262144;
       ext.dflash2Quant = settings.dflash2_quant || 'nf4';
       ext.dflash2GpuCodebooks = settings.dflash2_gpu_codebooks === true;
       ext.kvGpu = settings.kv_cache_gpu !== false;
+      // Older builds coerced the blank random-seed input to 0 when saving
+      // unrelated extras. Treat that legacy sentinel as unset while manual
+      // seeding is off, so it does not appear as a user modification.
+      if (!ext.seedManual && ext.seed === 0) ext.seed = '';
       const ctxSpec = schema.context_length || { min: 512, max: 1048576 };
       const cpuSpec = schema.cpu_threads || { min: 0, max: 18 };
       const HELP = { context: '模型上下文窗口上限', gpu: '卸载到 GPU 的层数', cpu: '推理使用的 CPU 线程数', evalBatch: '一次评估的 token 批量', physicalBatch: '物理批处理大小', maxConcurrent: '最大并发预测数', unifiedKV: '统一 KV 缓存（实验性）', contextCheckpoints: '上下文检查点数量', reasoningBudget: '推理预算提示消息', ropeFreqBase: '默认自动；勾选后可手动覆盖', ropeFreqScale: '默认自动；勾选后可手动覆盖', kvGpu: '开启时要求 KV 缓存常驻显存；关闭时允许 Aila 将长上下文 KV 流式卸载到主机内存。下次加载模型时生效', keepMemory: '加载后不释放模型内存', mmap: '使用内存映射读取权重', seed: '固定随机种子；关闭时每次随机', speculative: 'Aila 引擎启动时的投机解码方式', mtpMaxContext: '内置 MTP 跟踪的最大上下文长度', chatTemplate: '聊天模板；仅保存在本机', flashAttention: '快速注意力实现', kQuant: 'K 缓存量化类型（实验性）', vQuant: 'V 缓存量化类型（实验性）' };
       const withHelp = function (id, label) { return label + (HELP[id] ? ' <span class="lm-help" title="' + HELP[id] + '">?</span>' : ''); };
+      const resetBtn = function (keys, label) {
+        const plain = String(label || keys).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        return '<button type="button" class="lm-row-btn lm-reset-btn" data-lm-reset="' + keys + '" title="恢复默认参数：' + esc(plain) + '" aria-label="恢复默认参数：' + esc(plain) + '" hidden>' + icon('trash', 'sm') + '</button>';
+      };
+      const actions = function (HTML, keys, label) { return '<span class="lm-field-actions">' + HTML + resetBtn(keys, label) + '</span>'; };
       const fieldNum = function (id, label, val, min, max) {
-        return '<div class="lm-field"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><input class="lm-num" id="lm-' + id + '" data-lm-extra="' + id + '" type="number" min="' + min + '" max="' + max + '" value="' + esc(val) + '"></div></div>';
+        return '<div class="lm-field" data-lm-mod="' + id + '"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label>' + actions('<input class="lm-num" id="lm-' + id + '" data-lm-extra="' + id + '" type="number" min="' + min + '" max="' + max + '" value="' + esc(val) + '">', id, label) + '</div></div>';
       };
       const fieldToggle = function (id, label) {
-        return '<div class="lm-field lm-toggle-row"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><label class="lm-demo-switch"><input id="lm-' + id + '" data-lm-toggle="' + id + '" type="checkbox"' + (ext[id] ? ' checked' : '') + '><span></span></label></div></div>';
+        return '<div class="lm-field lm-toggle-row" data-lm-mod="' + id + '"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label>' + actions('<label class="lm-demo-switch"><input id="lm-' + id + '" data-lm-toggle="' + id + '" type="checkbox"' + (ext[id] ? ' checked' : '') + '><span></span></label>', id, label) + '</div></div>';
       };
       const fieldText = function (id, label, val, placeholder) {
-        return '<div class="lm-field"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label></div><input class="lm-text-input" id="lm-' + id + '" data-lm-extra="' + id + '" type="text" placeholder="' + placeholder + '" value="' + esc(val) + '"></div>';
+        return '<div class="lm-field" data-lm-mod="' + id + '"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label>' + resetBtn(id, label) + '</div><input class="lm-text-input" id="lm-' + id + '" data-lm-extra="' + id + '" type="text" placeholder="' + placeholder + '" value="' + esc(val) + '"></div>';
       };
       const fieldRope = function (id, label) {
-        return '<div class="lm-field lm-rope-row"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><input class="lm-mini-check" id="lm-' + id + 'Manual" data-lm-toggle="' + id + 'Manual" type="checkbox"' + (ext[id + 'Manual'] ? ' checked' : '') + '><span class="grow"></span><span class="lm-rope-state">自动</span></div><input class="lm-text-input lm-rope-val" id="lm-' + id + '" data-lm-extra="' + id + '" type="text" placeholder="auto" value="' + esc(ext[id]) + '"' + (ext[id + 'Manual'] ? '' : ' hidden') + '></div>';
+        return '<div class="lm-field lm-rope-row" data-lm-mod="' + id + ',' + id + 'Manual"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><input class="lm-mini-check" id="lm-' + id + 'Manual" data-lm-toggle="' + id + 'Manual" type="checkbox"' + (ext[id + 'Manual'] ? ' checked' : '') + '><span class="grow"></span><span class="lm-rope-state">自动</span>' + resetBtn(id + ',' + id + 'Manual', label) + '</div><input class="lm-text-input lm-rope-val" id="lm-' + id + '" data-lm-extra="' + id + '" type="text" placeholder="auto" value="' + esc(ext[id]) + '"' + (ext[id + 'Manual'] ? '' : ' hidden') + '></div>';
       };
       const CHAT_TEMPLATES = [['auto', 'Auto'], ['chatml', 'ChatML'], ['llama3', 'Llama 3'], ['mistral', 'Mistral'], ['qwen', 'Qwen'], ['gemma', 'Gemma']];
       // Effective KV cache types shown by the reference selector. Older local entries may contain '' or the name in a different case.
       const QUANT_TYPES = [['f32', 'F32'], ['f16', 'F16'], ['q8_0', 'Q8_0'], ['q4_0', 'Q4_0'], ['q4_1', 'Q4_1'], ['iq4_nl', 'IQ4_NL'], ['q5_0', 'Q5_0'], ['q5_1', 'Q5_1']];
       const quantType = function (value) { const key = String(value == null ? '' : value).toLowerCase(); return QUANT_TYPES.some(function (o) { return o[0] === key; }) ? key : 'f16'; };
       const fieldSelect = function (id, label, val, options) {
-        return '<div class="lm-field"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label><select class="lm-select-live lm-select-sm" id="lm-' + id + '" data-lm-extra="' + id + '">' + options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div></div>';
+        return '<div class="lm-field" data-lm-mod="' + id + '"><div class="lm-field-head"><label for="lm-' + id + '">' + withHelp(id, label) + '</label>' + actions('<select class="lm-select-live lm-select-sm" id="lm-' + id + '" data-lm-extra="' + id + '">' + options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>', id, label) + '</div></div>';
       };
       const fieldSpeculative = function () {
         const modes = [
@@ -1238,34 +1269,35 @@
           : '<option value="">Choose draft model…</option>';
         const warning = draftReady ? '' : 'Select a draft model to use DFlash 2 speculation. 请先在 Runtime 设置中配置 DFlash 2 草稿模型。';
         const quantOptions = [['nf4', 'NF4 (default)'], ['q2', 'Q2'], ['q1', 'Q1'], ['q3', 'Q3'], ['bf16', 'BF16']];
-        return '<div class="lm-field lm-spec-field" id="lmSpecField">' +
+        return '<div class="lm-field lm-spec-field" id="lmSpecField" data-lm-mod="speculative,mtpMaxContext,dflash2Quant,dflash2GpuCodebooks">' +
           '<div class="lm-field-head"><label for="lm-speculative">' + withHelp('speculative', 'Speculative Decoding') + '</label>' +
-            '<select class="lm-select-live lm-select-sm lm-spec-select" id="lm-speculative" data-lm-extra="speculative">' + modes.map(function (m) { return '<option value="' + esc(m[0]) + '"' + (String(ext.speculative) === String(m[0]) ? ' selected' : '') + (m[2] ? ' disabled' : '') + '>' + esc(m[1]) + '</option>'; }).join('') + '</select></div>' +
+            actions('<select class="lm-select-live lm-select-sm lm-spec-select" id="lm-speculative" data-lm-extra="speculative">' + modes.map(function (m) { return '<option value="' + esc(m[0]) + '"' + (String(ext.speculative) === String(m[0]) ? ' selected' : '') + (m[2] ? ' disabled' : '') + '>' + esc(m[1]) + '</option>'; }).join('') + '</select>', 'speculative,mtpMaxContext,dflash2Quant,dflash2GpuCodebooks', 'Speculative Decoding') + '</div>' +
           '<div class="lm-spec-details">' +
             '<div class="lm-spec-note" data-spec-only="auto">' + (draftReady ? 'Auto：使用 Aila 默认策略；已配置 DFlash 2 草稿模型。' : 'Auto：使用 Aila 默认策略；未配置外部草稿模型时尝试模型内置 MTP。') + '</div>' +
             '<div class="lm-spec-note" data-spec-only="off">关闭投机解码，使用标准逐 token 解码（--no-mtp）。</div>' +
-            '<div class="lm-spec-group" data-spec-only="mtp"><div class="lm-field lm-spec-number"><div class="lm-field-head"><label for="lm-mtpMaxContext">MTP Max Context ' + (HELP.mtpMaxContext ? '<span class="lm-help" title="' + HELP.mtpMaxContext + '">?</span>' : '') + '</label><input class="lm-num" id="lm-mtpMaxContext" data-lm-extra="mtpMaxContext" type="number" min="2" max="1048576" step="1024" value="' + esc(ext.mtpMaxContext) + '"></div></div><div class="lm-spec-hint">原生 MTP 草稿解码；仅模型本身支持 MTP 时生效。</div></div>' +
+            '<div class="lm-spec-group" data-spec-only="mtp"><div class="lm-field lm-spec-number" data-lm-mod="mtpMaxContext"><div class="lm-field-head"><label for="lm-mtpMaxContext">MTP Max Context ' + (HELP.mtpMaxContext ? '<span class="lm-help" title="' + HELP.mtpMaxContext + '">?</span>' : '') + '</label>' + actions('<input class="lm-num" id="lm-mtpMaxContext" data-lm-extra="mtpMaxContext" type="number" min="2" max="1048576" step="1024" value="' + esc(ext.mtpMaxContext) + '">', 'mtpMaxContext', 'MTP Max Context') + '</div></div><div class="lm-spec-hint">原生 MTP 草稿解码；仅模型本身支持 MTP 时生效。</div></div>' +
             '<div class="lm-spec-group" data-spec-only="dflash2">' +
               '<div class="lm-spec-warning" id="lmDraftWarning" role="alert"' + (draftReady ? ' hidden' : '') + '>' + icon('alert', 'sm') + '<span>' + esc(warning) + '</span></div>' +
               '<div class="lm-field lm-draft-row"><div class="lm-field-head"><label for="lmDraftModel">Choose draft model</label><select class="lm-select-live lm-draft-select" id="lmDraftModel" aria-label="Choose draft model"' + (draftReady ? '' : ' disabled') + '>' + draftOptions + '</select></div></div>' +
-              '<div class="lm-field lm-spec-quant"><div class="lm-field-head"><label for="lm-dflash2Quant">DFlash 2 Draft Precision <span class="lm-help" title="外部 DFlash 2 草稿模型权重精度">?</span></label><select class="lm-select-live lm-spec-select" id="lm-dflash2Quant" data-lm-extra="dflash2Quant">' + quantOptions.map(function (o) { return '<option value="' + o[0] + '"' + (String(ext.dflash2Quant) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>' +
-              '<div class="lm-field lm-toggle-row"><div class="lm-field-head"><label for="lm-dflash2GpuCodebooks">DFlash 2 GPU Codebooks <span class="lm-help" title="把 DFlash 2 选择器码本放在显存；关闭时放在主机内存">?</span></label><label class="lm-demo-switch"><input id="lm-dflash2GpuCodebooks" data-lm-toggle="dflash2GpuCodebooks" type="checkbox"' + (ext.dflash2GpuCodebooks ? ' checked' : '') + '><span></span></label></div></div>' +
+              '<div class="lm-field lm-spec-quant" data-lm-mod="dflash2Quant"><div class="lm-field-head"><label for="lm-dflash2Quant">DFlash 2 Draft Precision <span class="lm-help" title="外部 DFlash 2 草稿模型权重精度">?</span></label>' + actions('<select class="lm-select-live lm-spec-select" id="lm-dflash2Quant" data-lm-extra="dflash2Quant">' + quantOptions.map(function (o) { return '<option value="' + o[0] + '"' + (String(ext.dflash2Quant) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>', 'dflash2Quant', 'DFlash 2 Draft Precision') + '</div></div>' +
+              '<div class="lm-field lm-toggle-row" data-lm-mod="dflash2GpuCodebooks"><div class="lm-field-head"><label for="lm-dflash2GpuCodebooks">DFlash 2 GPU Codebooks <span class="lm-help" title="把 DFlash 2 选择器码本放在显存；关闭时放在主机内存">?</span></label>' + actions('<label class="lm-demo-switch"><input id="lm-dflash2GpuCodebooks" data-lm-toggle="dflash2GpuCodebooks" type="checkbox"' + (ext.dflash2GpuCodebooks ? ' checked' : '') + '><span></span></label>', 'dflash2GpuCodebooks', 'DFlash 2 GPU Codebooks') + '</div></div>' +
               '<div class="lm-spec-hint">外部 DFlash 2 草稿由 Aila 原生执行；Max/Min draft tokens 与 Draft probability 不适用于此引擎。</div>' +
             '</div>' +
           '</div></div>';
       };
       const fieldSeed = function () {
         const manual = !!ext.seedManual;
-        return '<div class="lm-field lm-seed-row"><div class="lm-field-head"><label for="lm-seedManual">' + withHelp('seed', '种子') + '</label><input class="lm-mini-check" id="lm-seedManual" data-lm-toggle="seedManual" type="checkbox"' + (manual ? ' checked' : '') + '><span class="grow"></span><input class="lm-num lm-seed-val" id="lm-seed" data-lm-extra="seed" type="number" min="0" max="4294967295" step="1" value="' + esc(ext.seed) + '" aria-label="随机种子值"' + (manual ? '' : ' hidden') + '><span class="lm-seed-random" id="lm-seedRandom"' + (manual ? ' hidden' : '') + '>随机种子</span></div></div>';
+        return '<div class="lm-field lm-seed-row" data-lm-mod="seedManual,seed"><div class="lm-field-head"><label for="lm-seedManual">' + withHelp('seed', '种子') + '</label><input class="lm-mini-check" id="lm-seedManual" data-lm-toggle="seedManual" type="checkbox"' + (manual ? ' checked' : '') + '><span class="grow"></span><input class="lm-num lm-seed-val" id="lm-seed" data-lm-extra="seed" type="number" min="0" max="4294967295" step="1" value="' + esc(ext.seed) + '" aria-label="随机种子值"' + (manual ? '' : ' hidden') + '><span class="lm-seed-random" id="lm-seedRandom"' + (manual ? ' hidden' : '') + '>随机种子</span>' + resetBtn('seedManual,seed', '种子') + '</div></div>';
       };
       const fieldQuant = function (id, label) {
         const on = !!ext[id + 'Enabled'], current = quantType(ext[id + 'Type']);
-        return '<div class="lm-field lm-quant-row' + (on ? ' is-enabled' : '') + '"><div class="lm-field-head"><label for="lm-' + id + 'Enabled">' + withHelp(id, label) + '</label><input class="lm-mini-check lm-quant-check" id="lm-' + id + 'Enabled" data-lm-toggle="' + id + 'Enabled" type="checkbox"' + (on ? ' checked' : '') + '><span class="lm-quant-badge">Experimental</span><span class="grow"></span><button type="button" class="lm-row-btn lm-quant-reset" id="lm-' + id + 'Reset" title="恢复默认 F16" aria-label="' + esc(label + '恢复默认 F16') + '"' + (on ? '' : ' hidden') + '>' + icon('trash', 'sm') + '</button><select class="lm-quant-select" id="lm-' + id + 'Type" data-lm-extra="' + id + 'Type" aria-label="' + esc(label) + '"' + (on ? '' : ' disabled') + '>' + QUANT_TYPES.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (current === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div></div>';
+        const resetLabel = '恢复默认参数：' + label + '（关闭量化并使用 F16）';
+        return '<div class="lm-field lm-quant-row' + (on ? ' is-enabled' : '') + '" data-lm-mod="' + id + 'Enabled,' + id + 'Type"><div class="lm-field-head"><label for="lm-' + id + 'Enabled">' + withHelp(id, label) + '</label><input class="lm-mini-check lm-quant-check" id="lm-' + id + 'Enabled" data-lm-toggle="' + id + 'Enabled" type="checkbox"' + (on ? ' checked' : '') + '><span class="lm-quant-badge">Experimental</span><span class="grow"></span><button type="button" class="lm-row-btn lm-quant-reset lm-reset-btn" id="lm-' + id + 'Reset" data-lm-reset="' + id + 'Enabled,' + id + 'Type" title="' + esc(resetLabel) + '" aria-label="' + esc(resetLabel) + '" hidden>' + icon('trash', 'sm') + '</button><select class="lm-quant-select" id="lm-' + id + 'Type" data-lm-extra="' + id + 'Type" aria-label="' + esc(label) + '"' + (on ? '' : ' disabled') + '>' + QUANT_TYPES.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (current === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div></div>';
       };
       const fieldTemplate = function () {
         const current = ext.chatTemplate || 'auto';
         const hit = CHAT_TEMPLATES.find(function (pair) { return pair[0] === current; }) || CHAT_TEMPLATES[0];
-        return '<div class="lm-field lm-template-row"><div class="lm-field-head"><label for="lm-chatTemplate">' + withHelp('chatTemplate', 'Chat Template') + '</label><button type="button" class="lm-row-btn" id="lm-chatTemplate" data-lm-template="' + esc(current) + '" title="Chat Template: ' + esc(hit[1]) + '" aria-label="Chat Template: ' + esc(hit[1]) + '" aria-haspopup="menu">' + icon('chevronright', 'sm') + '</button></div></div>';
+        return '<div class="lm-field lm-template-row" data-lm-mod="chatTemplate"><div class="lm-field-head"><label for="lm-chatTemplate">' + withHelp('chatTemplate', 'Chat Template') + '</label><button type="button" class="lm-row-btn" id="lm-chatTemplate" data-lm-template="' + esc(current) + '" title="Chat Template: ' + esc(hit[1]) + '" aria-label="Chat Template: ' + esc(hit[1]) + '" aria-haspopup="menu">' + icon('chevronright', 'sm') + '</button>' + resetBtn('chatTemplate', 'Chat Template') + '</div></div>';
       };
       // Reference order: context, GPU, CPU, then the advanced fields in this exact sequence.
       // All advanced values are local UI preferences under state.ui.loadConfigs; the backend does not consume them.
@@ -1281,7 +1313,7 @@
         fieldToggle('kvGpu', '将 KV 缓存卸载到 GPU 内存') +
         fieldToggle('keepMemory', '保持模型在内存中') +
         fieldToggle('mmap', '尝试 mmap()') +
-        '<div class="lm-field"><div class="lm-field-head"><label for="lmOnDemand">On-Demand Tensor Loading</label><select class="lm-select-live lm-select-sm" id="lmOnDemand" data-lm-extra="onDemand"><option value="auto"' + (ext.onDemand === 'auto' ? ' selected' : '') + '>Auto</option><option value="on"' + (ext.onDemand === 'on' ? ' selected' : '') + '>On</option><option value="off"' + (ext.onDemand === 'off' ? ' selected' : '') + '>Off</option></select></div></div>' +
+        '<div class="lm-field" data-lm-mod="onDemand"><div class="lm-field-head"><label for="lmOnDemand">On-Demand Tensor Loading</label>' + actions('<select class="lm-select-live lm-select-sm" id="lmOnDemand" data-lm-extra="onDemand"><option value="auto"' + (ext.onDemand === 'auto' ? ' selected' : '') + '>Auto</option><option value="on"' + (ext.onDemand === 'on' ? ' selected' : '') + '>On</option><option value="off"' + (ext.onDemand === 'off' ? ' selected' : '') + '>Off</option></select>', 'onDemand', 'On-Demand Tensor Loading') + '</div></div>' +
         fieldSeed() +
         fieldSpeculative() +
         fieldTemplate() +
@@ -1289,7 +1321,7 @@
         fieldQuant('kQuant', 'K 缓存量化类型') +
         fieldQuant('vQuant', 'V 缓存量化类型') +
         '<div class="lm-quant-warning" role="note">KV 缓存量化是一项实验性功能，可能会导致某些模型出现问题。V 缓存量化必须启用 Flash Attention。如果遇到问题，请将默认值设为 F16。</div>' +
-        '<div class="lm-field lm-override-row"><div class="lm-field-head"><label for="lm-llamaOverride">llama.cpp Arguments Override</label><label class="lm-demo-switch"><input id="lm-llamaOverride" data-lm-toggle="llamaOverride" type="checkbox"' + (ext.llamaOverride ? ' checked' : '') + '><span></span></label></div><input class="lm-text-input lm-override-args" id="lm-llamaArgs" data-lm-extra="llamaArgs" type="text" placeholder="--arg value" value="' + esc(ext.llamaArgs) + '" aria-label="llama.cpp arguments"' + (ext.llamaOverride ? '' : ' hidden') + '></div>' +
+        '<div class="lm-field lm-override-row" data-lm-mod="llamaOverride,llamaArgs"><div class="lm-field-head"><label for="lm-llamaOverride">llama.cpp Arguments Override</label>' + actions('<label class="lm-demo-switch"><input id="lm-llamaOverride" data-lm-toggle="llamaOverride" type="checkbox"' + (ext.llamaOverride ? ' checked' : '') + '><span></span></label>', 'llamaOverride,llamaArgs', 'llama.cpp Arguments Override') + '</div><input class="lm-text-input lm-override-args" id="lm-llamaArgs" data-lm-extra="llamaArgs" type="text" placeholder="--arg value" value="' + esc(ext.llamaArgs) + '" aria-label="llama.cpp arguments"' + (ext.llamaOverride ? '' : ' hidden') + '></div>' +
         '</div>';
 
       AS.openModal(
@@ -1299,12 +1331,12 @@
         '<div class="lm-body">' +
           '<div class="lm-mem"><div class="lm-mem-title"><span>Estimated Memory Usage</span><span class="lm-beta">Beta</span><span class="grow"></span>' + ((mem.gpu == null && mem.total == null) ? '<span class="lm-mem-unavailable">Memory estimate unavailable for this model</span>' : '<span class="lm-mem-vals"><span>GPU <b>' + (mem.gpu != null ? esc(AS.bytes(mem.gpu)) : '不可用') + '</b></span><span>Total <b>' + (mem.total != null ? esc(AS.bytes(mem.total)) : '不可用') + '</b></span></span>') + '</div>' +
             '</div>' +
-          '<div class="lm-field"><div class="lm-field-head"><label for="lmContext">上下文长度 <span class="lm-help" title="模型上下文窗口上限">?</span></label><input class="lm-num" id="lmContext" type="number" min="' + esc(ctxSpec.min || 512) + '" max="' + esc(ctxSpec.max || 1048576) + '" step="256" value="' + esc(ctx) + '"></div>' +
+          '<div class="lm-field" data-lm-mod="context"><div class="lm-field-head"><label for="lmContext">上下文长度 <span class="lm-help" title="模型上下文窗口上限">?</span></label>' + actions('<input class="lm-num" id="lmContext" type="number" min="' + esc(ctxSpec.min || 512) + '" max="' + esc(ctxSpec.max || 1048576) + '" step="256" value="' + esc(ctx) + '">', 'context', '上下文长度') + '</div>' +
             '<div class="lm-hint">' + (maxCtx ? '模型支持最多 <span class="lm-inline-value">' + esc(maxCtx) + '</span> 个 token' : '受管引擎下次启动时使用此值') + '</div>' +
             '<input class="lm-range" id="lmContextRange" aria-label="上下文长度滑块" type="range" min="' + esc(ctxSpec.min || 512) + '" max="' + esc(ctxSpec.max || 1048576) + '" step="256" value="' + esc(ctx) + '"></div>' +
-          '<div class="lm-field"><div class="lm-field-head"><label for="lmGpu">GPU 卸载 <span class="lm-help" title="卸载到 GPU 的层数">?</span></label><input class="lm-num" id="lmGpu" data-lm-extra="gpu" type="number" min="0" max="999" value="' + esc(ext.gpu) + '" aria-label="GPU 卸载"></div>' +
+          '<div class="lm-field" data-lm-mod="gpu"><div class="lm-field-head"><label for="lmGpu">GPU 卸载 <span class="lm-help" title="卸载到 GPU 的层数">?</span></label>' + actions('<input class="lm-num" id="lmGpu" data-lm-extra="gpu" type="number" min="0" max="999" value="' + esc(ext.gpu) + '" aria-label="GPU 卸载">', 'gpu', 'GPU 卸载') + '</div>' +
             '<input class="lm-range" data-lm-range="gpu" aria-label="GPU 卸载滑块" type="range" min="0" max="99" value="' + esc(Math.min(99, ext.gpu)) + '"></div>' +
-          '<div class="lm-field"><div class="lm-field-head"><label for="lmCpu">CPU 线程池大小 <span class="lm-help" title="推理使用的 CPU 线程数">?</span></label><input class="lm-num" id="lmCpu" type="number" min="' + esc(cpuSpec.min || 0) + '" max="' + esc(cpuSpec.max || 18) + '" value="' + esc(cpu) + '"></div>' +
+          '<div class="lm-field" data-lm-mod="cpu"><div class="lm-field-head"><label for="lmCpu">CPU 线程池大小 <span class="lm-help" title="推理使用的 CPU 线程数">?</span></label>' + actions('<input class="lm-num" id="lmCpu" type="number" min="' + esc(cpuSpec.min || 0) + '" max="' + esc(cpuSpec.max || 18) + '" value="' + esc(cpu) + '">', 'cpu', 'CPU 线程池大小') + '</div>' +
             '<input class="lm-range" id="lmCpuRange" aria-label="CPU 线程池大小滑块" type="range" min="' + esc(cpuSpec.min || 0) + '" max="' + esc(cpuSpec.max || 18) + '" value="' + esc(cpu) + '"></div>' +
           advHTML +
         '</div>' +
@@ -1332,12 +1364,44 @@
       function saveExtras() {
         const root = $('#modalRoot') || document;
         const extras = Object.assign({}, (state.ui.loadConfigs[key] || {}).extras || {});
-        $$('[data-lm-extra]', root).forEach(function (el) { extras[el.dataset.lmExtra] = el.type === 'number' ? Number(el.value) : el.value; });
+        $$('[data-lm-extra]', root).forEach(function (el) { extras[el.dataset.lmExtra] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value; });
         $$('[data-lm-toggle]', root).forEach(function (el) { extras[el.dataset.lmToggle] = el.checked; });
         state.ui.loadConfigs[key] = Object.assign({}, state.ui.loadConfigs[key] || {}, { extras: extras }); AS.saveNow();
       }
       const modalRoot = $('#modalRoot') || document;
+      const loadSurface = modalRoot.querySelector('.ref-load-modal') || modalRoot;
+      const loadControl = function (k) {
+        if (k === 'context') return num;
+        if (k === 'cpu') return cpuEl;
+        if (k === 'gpu') return loadSurface.querySelector('#lmGpu');
+        if (k === 'onDemand') return loadSurface.querySelector('#lmOnDemand');
+        if (k === 'chatTemplate') return loadSurface.querySelector('#lm-chatTemplate');
+        return loadSurface.querySelector('#lm-' + k);
+      };
+      const loadKeyIsDefault = function (k) {
+        const def = MODEL_LOAD_DEFAULTS[k], el = loadControl(k);
+        if (k === 'chatTemplate') return !el || String(el.dataset.lmTemplate || 'auto') === String(def);
+        if (!el) return false;
+        if (el.type === 'checkbox') return !!el.checked === !!def;
+        if (el.type === 'number') {
+          if (typeof def !== 'number') return String(el.value) === String(def);
+          if (String(el.value).trim() === '') return false;
+          const n = Number(el.value); return Number.isFinite(n) && n === def;
+        }
+        return String(el.value) === String(def);
+      };
+      const refreshLoadMods = function () {
+        $$('[data-lm-mod]', loadSurface).forEach(function (el) {
+          const mod = String(el.dataset.lmMod || '').split(',').some(function (k) { return !loadKeyIsDefault(k); });
+          el.classList.toggle('is-modified', mod);
+        });
+        $$('[data-lm-reset]', loadSurface).forEach(function (btn) {
+          btn.hidden = !String(btn.dataset.lmReset || '').split(',').some(function (k) { return !loadKeyIsDefault(k); });
+        });
+      };
       $$('[data-lm-extra],[data-lm-toggle]', modalRoot).forEach(function (el) { el.addEventListener('change', saveExtras); });
+      loadSurface.addEventListener('input', refreshLoadMods);
+      loadSurface.addEventListener('change', refreshLoadMods);
       const specSel = $('#lm-speculative'), specField = $('#lmSpecField');
       if (specSel && specField) {
         const syncSpec = function () {
@@ -1363,10 +1427,9 @@
         syncSeed();
       }
       ['kQuant', 'vQuant'].forEach(function (id) {
-        const cb = $('#lm-' + id + 'Enabled'), sel = $('#lm-' + id + 'Type'), reset = $('#lm-' + id + 'Reset'), row = cb && cb.closest('.lm-quant-row');
+        const cb = $('#lm-' + id + 'Enabled'), sel = $('#lm-' + id + 'Type'), row = cb && cb.closest('.lm-quant-row');
         if (!cb || !sel) return;
-        const syncQuant = function () { sel.disabled = !cb.checked; if (row) row.classList.toggle('is-enabled', cb.checked); if (reset) reset.hidden = !cb.checked; };
-        if (reset) reset.addEventListener('click', function () { sel.value = 'f16'; sel.dispatchEvent(new Event('change', { bubbles: true })); });
+        const syncQuant = function () { sel.disabled = !cb.checked; if (row) row.classList.toggle('is-enabled', cb.checked); };
         cb.addEventListener('change', syncQuant);
         syncQuant();
       });
@@ -1384,12 +1447,53 @@
           return { label: pair[1], selected: pair[0] === current, onClick: function () {
             const extras = Object.assign({}, (state.ui.loadConfigs[key] || {}).extras || {}, { chatTemplate: pair[0] });
             state.ui.loadConfigs[key] = Object.assign({}, state.ui.loadConfigs[key] || {}, { extras: extras }); AS.saveNow();
-            tplBtn.dataset.lmTemplate = pair[0]; tplBtn.title = 'Chat Template: ' + pair[1]; tplBtn.setAttribute('aria-label', 'Chat Template: ' + pair[1]);
+            tplBtn.dataset.lmTemplate = pair[0]; tplBtn.title = 'Chat Template: ' + pair[1]; tplBtn.setAttribute('aria-label', 'Chat Template: ' + pair[1]); refreshLoadMods();
             AS.toast('聊天模板已保存到本机：' + pair[1], 'ok', 1800);
           } };
         }), Math.max(8, r.right - 200), r.bottom + 4, { minWidth: 200 });
       };
-      $$('[data-lm-range]', document).forEach(function (el) { el.addEventListener('input', function () { const n = $('#lm' + el.dataset.lmRange.charAt(0).toUpperCase() + el.dataset.lmRange.slice(1)); if (n) n.value = el.value; saveExtras(); }); });
+      $$('[data-lm-range]', loadSurface).forEach(function (el) { el.addEventListener('input', function () { const n = $('#lm' + el.dataset.lmRange.charAt(0).toUpperCase() + el.dataset.lmRange.slice(1)); if (n) n.value = el.value; saveExtras(); }); });
+      $$('[data-lm-reset]', loadSurface).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const keys = String(btn.dataset.lmReset || '').split(',').filter(Boolean);
+          let persistDraft = false;
+          keys.forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(MODEL_LOAD_DEFAULTS, k)) return;
+            const def = MODEL_LOAD_DEFAULTS[k], el = loadControl(k);
+            if (!el) return;
+            if (k === 'chatTemplate') {
+              const hit = CHAT_TEMPLATES.find(function (pair) { return pair[0] === def; }) || CHAT_TEMPLATES[0];
+              const extras = Object.assign({}, (state.ui.loadConfigs[key] || {}).extras || {}, { chatTemplate: def });
+              state.ui.loadConfigs[key] = Object.assign({}, state.ui.loadConfigs[key] || {}, { extras: extras }); AS.saveNow();
+              el.dataset.lmTemplate = def; el.title = 'Chat Template: ' + hit[1]; el.setAttribute('aria-label', 'Chat Template: ' + hit[1]);
+              return;
+            }
+            if (el.type === 'checkbox') el.checked = !!def; else el.value = String(def);
+            if (k === 'context' || k === 'cpu') {
+              // These two launch-draft fields live under loadConfigs rather than
+              // extras. Reset is an explicit local preference edit, so it must
+              // survive closing the editor; Remember itself stays unchanged.
+              const nextConfig = Object.assign({}, state.ui.loadConfigs[key] || {});
+              nextConfig[k] = def;
+              state.ui.loadConfigs[key] = nextConfig;
+              persistDraft = true;
+            }
+            if (k === 'context') { const range = $('#lmContextRange', loadSurface); if (range) range.value = def; }
+            if (k === 'cpu') { const range = $('#lmCpuRange', loadSurface); if (range) range.value = def; }
+            if (k === 'gpu') { const range = loadSurface.querySelector('[data-lm-range="gpu"]'); if (range) range.value = Math.min(99, def); }
+          });
+          // Run the controls' own sync/persistence handlers only after the whole
+          // group has been restored (e.g. disable K quantization, then set F16).
+          keys.forEach(function (k) {
+            if (k === 'chatTemplate') return;
+            const el = loadControl(k); if (el) el.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+          if (persistDraft) AS.saveNow();
+          refreshLoadMods();
+          if (AS.toast) AS.toast('已恢复默认参数', 'info', 1400);
+        });
+      });
+      refreshLoadMods();
       function readValues() {
         const c = Number(num.value), t = Number(cpuEl.value);
         if (!isFinite(c) || c < (ctxSpec.min || 512) || c > (ctxSpec.max || 1048576)) { AS.toast('上下文长度范围：' + (ctxSpec.min || 512) + ' – ' + (ctxSpec.max || 1048576), 'warn'); return null; }
@@ -1415,6 +1519,9 @@
       }
       const loadBtn = $('#lmLoad');
       if (loadBtn) loadBtn.onclick = async function () {
+        // Commit pending advanced-input edits before Ctrl+Enter/click can close
+        // the editor; programmatic clicks do not blur inputs or fire change.
+        saveExtras();
         if (!managed) return;
         const values = readValues(); if (!values) return;
         if (rememberEl && rememberEl.checked) state.ui.loadConfigs[key] = Object.assign({}, state.ui.loadConfigs[key] || {}, { context: values.context, cpu: values.cpu, remember: true });
@@ -1426,10 +1533,21 @@
           saveBody.kv_cache_gpu = values.kv_cache_gpu;
           if (values.speculative_mode === 'mtp') saveBody.mtp_max_context = values.mtp_max_context;
           if (values.speculative_mode === 'dflash2') { saveBody.dflash2_quant = values.dflash2_quant; saveBody.dflash2_gpu_codebooks = values.dflash2_gpu_codebooks; }
-          await AS.api('/api/settings', { method: 'PUT', body: saveBody });
+          const persistLaunch = !!(rememberEl && rememberEl.checked);
+          // One-shot choices must not mutate the legacy global fallback used by
+          // other models. Global settings update only with Remember selected.
+          if (persistLaunch) await AS.api('/api/settings', { method: 'PUT', body: saveBody });
+          const profileBody = Object.assign({}, saveBody);
+          delete profileBody.speculative_mode; profileBody.speculative_mode = values.speculative_mode;
+          delete profileBody.mtp_max_context; if (values.speculative_mode === 'mtp') profileBody.mtp_max_context = values.mtp_max_context;
+          delete profileBody.dflash2_quant; delete profileBody.dflash2_gpu_codebooks;
+          if (values.speculative_mode === 'dflash2') { profileBody.dflash2_quant = values.dflash2_quant; profileBody.dflash2_gpu_codebooks = values.dflash2_gpu_codebooks; }
+          // Remembered choices belong to this model on the backend, not whichever
+          // model happened to be loaded last. Without Remember they apply once.
+          if (persistLaunch) await AS.api('/api/model-load-configs/' + encodeURIComponent(modelId), { method: 'PUT', body: profileBody });
           loadBtn.textContent = '正在加载模型…';
           // Loading another model creates another independent instance. Existing models stay resident until ejected individually.
-          await AS.modelRuntime.startModel(modelId);
+          await AS.modelRuntime.startModel(modelId, persistLaunch ? undefined : profileBody);
           rememberSelectedModel(modelId); if (AS.updateComposer) AS.updateComposer();
           AS.closeModal(); AS.toast('已请求加载 ' + (name || modelId) + '，已加载的其他模型会继续保持。', 'ok', 3200); AS.refreshEngine(true); AS.refreshLogs();
         } catch (e) {

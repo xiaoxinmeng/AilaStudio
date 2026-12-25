@@ -11,7 +11,7 @@
   AS.eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   AS.clone = v => JSON.parse(JSON.stringify(v));
   const DEFAULT_PARAMS = {
-    temperature: 0.8, max_tokens: 512, limitEnabled: true, top_p: 0.95, topPEnabled: true,
+    temperature: 0.8, max_tokens: 512, limitEnabled: false, top_p: 0.95, topPEnabled: true,
     top_k: 40, topKEnabled: true, repetition_penalty: 1.1, repEnabled: true,
     presence_penalty: 0, presenceEnabled: false, frequency_penalty: 0, frequencyEnabled: false,
     min_p: 0.05, minPEnabled: true, context_length: 4096, contextOverflow: 'middle',

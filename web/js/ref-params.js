@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   const AS = window.AS, state = AS.state, $ = AS.$, $$ = AS.$$, icon = AS.icon, esc = AS.esc;
-  const MIGRATION_KEY = 'aila-params-defaults-v1';
+  const MIGRATION_KEY = 'aila-params-defaults-v2';
   const NUMERIC_LIMITS = {
     temperature: { min: 0, max: 2, step: 0.01 },
     max_tokens: { min: 1, max: 131072, step: 1, integer: true },
@@ -45,18 +45,26 @@
     if (changed) AS.save();
   })();
 
-  /* core.js owns DEFAULT_PARAMS (limitEnabled: true, max_tokens: 512), but the
-     reference panel shows 限制响应长度 off. Correct the built-in default once
-     instead of redefining another module's defaults; the user can re-enable it. */
+  /* The factory default keeps response limiting off (max_tokens is dormant).
+     This one-time migration corrects stale persisted default presets; the
+     user can enable a limit explicitly, which is then shown as modified. */
   (function migrateDefaults() {
     try {
       if (localStorage.getItem(MIGRATION_KEY)) return;
+      let changed = false;
       const def = state.presets.find(pr => pr.id === 'default');
-      if (state.activePresetId === 'default' && def && def.builtin && state.params.limitEnabled === true && Number(state.params.max_tokens) === 512) {
-        state.params.limitEnabled = false;
+      // Repair the built-in preset even when a custom preset is selected.
+      if (def && def.builtin && def.params && def.params.limitEnabled === true && Number(def.params.max_tokens) === 512) {
         def.params.limitEnabled = false;
-        AS.saveNow();
+        changed = true;
       }
+      // A stale built-in selection stays on the old effective default; custom
+      // presets are user data and are never rewritten by this migration.
+      if (state.activePresetId === 'default' && state.params.limitEnabled === true && Number(state.params.max_tokens) === 512) {
+        state.params.limitEnabled = false;
+        changed = true;
+      }
+      if (changed) AS.saveNow();
       localStorage.setItem(MIGRATION_KEY, '1');
     } catch (_) { /* storage unavailable: keep the persisted values */ }
   })();
@@ -65,6 +73,12 @@
   const tab = () => (state.ui.paramsTab === 'wrench' ? 'wrench' : 'sliders');
   const fmt = (v) => (typeof v === 'number' && !Number.isInteger(v)) ? String(+v.toFixed(4)) : String(v);
   const isMod = (k) => !AS.eq(p()[k], AS.DEFAULT_PARAMS[k]);
+  /* A row can own several linked parameters (for example an enable flag and
+     its numeric value). It is modified when any of them differs from factory. */
+  const anyMod = (keys) => String(keys || '').split(',').filter(Boolean).some(isMod);
+  function resetButton(keys, label) {
+    return '<button type="button" class="mp-icon-btn mp-reset-btn" data-mp-reset="' + keys + '" title="恢复默认参数：' + esc(label) + '" aria-label="恢复默认参数：' + esc(label) + '"' + (anyMod(keys) ? '' : ' hidden') + '>' + icon('trash', 'sm') + '</button>';
+  }
   const currentPreset = () => AS.activePreset ? AS.activePreset() : (state.presets.find(x => x.id === state.activePresetId) || null);
   const loadConfigEnabled = () => state.prefs.presetLoadConfigs === true && !!AS.PresetLoadConfig;
   const dirty = () => AS.isDirty ? !!AS.isDirty() : false;
@@ -85,8 +99,9 @@
   }
   function row(labelHTML, rightHTML, opts) {
     opts = opts || {};
-    return '<div class="mp-row' + (opts.mod ? ' is-modified' : '') + (opts.cls ? ' ' + opts.cls : '') + '">' +
-      '<div class="mp-label">' + labelHTML + '</div>' + (rightHTML || '') + '</div>';
+    const keys = opts.keys || '';
+    return '<div class="mp-row' + (opts.mod ? ' is-modified' : '') + (opts.cls ? ' ' + opts.cls : '') + '"' + (keys ? ' data-mp-mod="' + keys + '"' : '') + '>' +
+      '<div class="mp-label">' + labelHTML + '</div>' + (rightHTML || '') + (opts.reset ? resetButton(keys, opts.reset) : '') + '</div>';
   }
   function groupHead(id, iconName, label, extra) {
     const open = !isCollapsed(id);
@@ -131,10 +146,10 @@
   /* ---------- groups ---------- */
   function renderSystem() {
     const v = p().systemPrompt || '';
-    const mod = !!v.trim();
-    const body = '<div class="mp-block' + (mod ? ' is-modified' : '') + '">' +
+    const mod = anyMod('systemPrompt');
+    const body = '<div class="mp-block' + (mod ? ' is-modified' : '') + '" data-mp-block="systemPrompt">' +
       '<div class="mp-row mp-row-tight"><span class="mp-sub-label">系统提示</span><span class="mp-grow"></span>' +
-        '<button type="button" class="mp-icon-btn" id="mpSysClear" title="清空系统提示" aria-label="清空系统提示"' + (v ? '' : ' disabled') + '>' + icon('trash', 'sm') + '</button>' +
+        '<button type="button" class="mp-icon-btn mp-reset-btn" id="mpSysClear" data-mp-reset="systemPrompt" title="恢复默认参数：系统提示" aria-label="恢复默认参数：系统提示"' + (mod ? '' : ' hidden') + '>' + icon('trash', 'sm') + '</button>' +
         '<button type="button" class="mp-editor-btn" id="mpSysEditor">编辑器 <kbd>Ctrl + E</kbd></button>' +
       '</div>' +
       '<div class="mp-pad"><textarea class="mp-textarea" id="mpSysPrompt" rows="4" placeholder="例如：始终输出中文" spellcheck="false" aria-label="系统提示">' + esc(v) + '</textarea></div>' +
@@ -144,45 +159,52 @@
   }
   function renderReasoning() {
     const on = !!p().reasoningEnabled, mode = p().reasoningMode;
-    let body = '<div class="mp-row"><label class="mp-check-label"><span>Reasoning Budget</span>' + checkbox('reasoningEnabled', on, 'Reasoning Budget') + '</label><span class="mp-grow"></span>' +
-      (on ? '<select class="mp-select" data-mp-select="reasoningMode" aria-label="Reasoning Budget 模式"><option value="unrestricted"' + (mode === 'unrestricted' ? ' selected' : '') + '>Unrestricted</option><option value="budget"' + (mode === 'budget' ? ' selected' : '') + '>限制预算</option></select>' : '<span class="mp-muted">Unrestricted</span>') + '</div>';
-    if (on && mode === 'budget') body += '<div class="mp-row"><span class="mp-label">最大思考 tokens</span>' + num('reasoningBudget') + '</div>';
-    if (on && mode !== 'budget') body += '<div class="mp-row"><span class="mp-label">思考强度</span><select class="mp-select" data-mp-select="reasoningEffort" aria-label="思考强度"><option value="low"' + (p().reasoningEffort === 'low' ? ' selected' : '') + '>低</option><option value="medium"' + (p().reasoningEffort === 'medium' ? ' selected' : '') + '>中</option><option value="high"' + (p().reasoningEffort === 'high' ? ' selected' : '') + '>高</option></select></div>';
+    const keys = 'reasoningEnabled,reasoningMode,reasoningBudget,reasoningEffort';
+    let body = '<div class="mp-row' + (anyMod(keys) ? ' is-modified' : '') + '" data-mp-mod="' + keys + '"><label class="mp-check-label"><span>Reasoning Budget</span>' + checkbox('reasoningEnabled', on, 'Reasoning Budget') + '</label><span class="mp-grow"></span>' +
+      (on ? '<select class="mp-select" data-mp-select="reasoningMode" aria-label="Reasoning Budget 模式"><option value="unrestricted"' + (mode === 'unrestricted' ? ' selected' : '') + '>Unrestricted</option><option value="budget"' + (mode === 'budget' ? ' selected' : '') + '>限制预算</option></select>' : '<span class="mp-muted">Unrestricted</span>') + resetButton(keys, 'Reasoning Budget') + '</div>';
+    if (on && mode === 'budget') body += row('最大思考 tokens', num('reasoningBudget'), { mod: isMod('reasoningBudget'), keys: 'reasoningBudget', reset: '最大思考 tokens' });
+    if (on && mode !== 'budget') body += row('思考强度', '<select class="mp-select" data-mp-select="reasoningEffort" aria-label="思考强度"><option value="low"' + (p().reasoningEffort === 'low' ? ' selected' : '') + '>低</option><option value="medium"' + (p().reasoningEffort === 'medium' ? ' selected' : '') + '>中</option><option value="high"' + (p().reasoningEffort === 'high' ? ' selected' : '') + '>高</option></select>', { mod: isMod('reasoningEffort'), keys: 'reasoningEffort', reset: '思考强度' });
     return group('reasoning', 'clock', 'Reasoning', body);
   }
   function renderSettings() {
     const lim = !!p().limitEnabled;
+    const limitKeys = 'limitEnabled,max_tokens';
     let body = '';
-    body += row('温度', num('temperature'), { mod: isMod('temperature') });
+    body += row('温度', num('temperature'), { mod: isMod('temperature'), keys: 'temperature', reset: '温度' });
     body += range('temperature');
-    body += '<div class="mp-row' + (lim ? ' is-modified' : '') + '"><label class="mp-check-label"><span>限制响应长度</span>' + checkbox('limitEnabled', lim, '限制响应长度') + '</label><span class="mp-grow"></span>' + (lim ? num('max_tokens') : '') + '</div>';
-    body += '<div class="mp-row"><span class="mp-label">上下文溢出</span><select class="mp-select" data-mp-select="contextOverflow" aria-label="上下文溢出策略"><option value="middle"' + (p().contextOverflow === 'middle' ? ' selected' : '') + '>截断中间</option><option value="start"' + (p().contextOverflow === 'start' ? ' selected' : '') + '>丢弃最早消息</option><option value="error"' + (p().contextOverflow === 'error' ? ' selected' : '') + '>报错</option></select></div>';
-    body += '<div class="mp-row"><span class="mp-label">停止字符串</span><input class="mp-text" id="mpStopInput" placeholder="输入一个字符串并按 ↵" aria-label="添加停止字符串"></div>';
+    body += '<div class="mp-row' + (anyMod(limitKeys) ? ' is-modified' : '') + '" data-mp-mod="' + limitKeys + '"><label class="mp-check-label"><span>限制响应长度</span>' + checkbox('limitEnabled', lim, '限制响应长度') + '</label><span class="mp-grow"></span>' + (lim ? num('max_tokens') : '') + resetButton(limitKeys, '限制响应长度') + '</div>';
+    body += '<div class="mp-row' + (isMod('contextOverflow') ? ' is-modified' : '') + '" data-mp-mod="contextOverflow"><span class="mp-label">上下文溢出</span><select class="mp-select" data-mp-select="contextOverflow" aria-label="上下文溢出策略"><option value="middle"' + (p().contextOverflow === 'middle' ? ' selected' : '') + '>截断中间</option><option value="start"' + (p().contextOverflow === 'start' ? ' selected' : '') + '>丢弃最早消息</option><option value="error"' + (p().contextOverflow === 'error' ? ' selected' : '') + '>报错</option></select>' + resetButton('contextOverflow', '上下文溢出') + '</div>';
+    body += '<div class="mp-row' + (anyMod('stopStrings') ? ' is-modified' : '') + '" data-mp-mod="stopStrings"><span class="mp-label">停止字符串</span><input class="mp-text" id="mpStopInput" placeholder="输入一个字符串并按 ↵" aria-label="添加停止字符串">' + resetButton('stopStrings', '停止字符串') + '</div>';
     if (p().stopStrings.length) body += '<div class="mp-pad mp-chips">' + p().stopStrings.map((s, i) => '<span class="mp-chip"><span title="' + esc(s) + '">' + esc(s) + '</span><button type="button" data-mp-rm-stop="' + i + '" aria-label="移除停止字符串">' + icon('x', 'xs') + '</button></span>').join('') + '</div>';
-    body += row('CPU 线程', num('cpuThreads'), { mod: isMod('cpuThreads') });
+    body += row('CPU 线程', num('cpuThreads'), { mod: isMod('cpuThreads'), keys: 'cpuThreads', reset: 'CPU 线程' });
     return group('settings', 'sliders', '设置', body);
   }
   function renderSampling() {
     let body = '';
-    body += '<div class="mp-row' + (isMod('top_k') ? ' is-modified' : '') + '"><span class="mp-label">Top K 采样</span><span class="mp-grow"></span>' + num('top_k', 'title="编辑数值将启用 Top K 采样"') + '</div>';
-    body += '<div class="mp-row' + (p().repEnabled && isMod('repetition_penalty') ? ' is-modified' : '') + '"><label class="mp-check-label"><span>重复惩罚</span>' + checkbox('repEnabled', p().repEnabled, '重复惩罚') + '</label><span class="mp-grow"></span>' +
-      (p().repEnabled && isMod('repetition_penalty') ? '<button type="button" class="mp-icon-btn" data-mp-reset="repetition_penalty" title="恢复默认值" aria-label="恢复默认值">' + icon('refresh', 'sm') + '</button>' : '') +
-      (p().repEnabled ? num('repetition_penalty') : '') + '</div>';
-    body += '<div class="mp-row"><label class="mp-check-label"><span>存在惩罚</span>' + checkbox('presenceEnabled', p().presenceEnabled, '存在惩罚') + '</label><span class="mp-grow"></span>' + (p().presenceEnabled ? num('presence_penalty') : '') + '</div>';
-    body += '<div class="mp-row"><label class="mp-check-label"><span>频率惩罚</span>' + checkbox('frequencyEnabled', p().frequencyEnabled, '频率惩罚') + '</label><span class="mp-grow"></span>' + (p().frequencyEnabled ? num('frequency_penalty') : '') + '</div>';
-    body += '<div class="mp-row"><label class="mp-check-label"><span>Top P 采样</span>' + checkbox('topPEnabled', p().topPEnabled, 'Top P 采样') + '</label><span class="mp-grow"></span>' + (p().topPEnabled ? num('top_p') : '') + '</div>';
-    if (p().topPEnabled) body += range('top_p');
-    body += '<div class="mp-row"><label class="mp-check-label"><span>最小 P 采样</span>' + checkbox('minPEnabled', p().minPEnabled, '最小 P 采样') + '</label><span class="mp-grow"></span>' + (p().minPEnabled ? num('min_p') : '') + '</div>';
-    if (p().minPEnabled) body += range('min_p');
+    const topKKeys = 'top_k,topKEnabled';
+    body += '<div class="mp-row' + (anyMod(topKKeys) ? ' is-modified' : '') + '" data-mp-mod="' + topKKeys + '"><span class="mp-label">Top K 采样</span><span class="mp-grow"></span>' + num('top_k', 'title="编辑数值将启用 Top K 采样"') + resetButton(topKKeys, 'Top K 采样') + '</div>';
+    const repKeys = 'repEnabled,repetition_penalty';
+    body += '<div class="mp-row' + (anyMod(repKeys) ? ' is-modified' : '') + '" data-mp-mod="' + repKeys + '"><label class="mp-check-label"><span>重复惩罚</span>' + checkbox('repEnabled', p().repEnabled, '重复惩罚') + '</label><span class="mp-grow"></span>' + resetButton(repKeys, '重复惩罚') + (p().repEnabled ? num('repetition_penalty') : '') + '</div>';
+    const penaltyRows = [
+      ['presence', '存在惩罚'], ['frequency', '频率惩罚'], ['topP', 'Top P 采样'], ['minP', '最小 P 采样']
+    ];
+    const penaltyFields = { presence: ['presence_penalty', 'presenceEnabled'], frequency: ['frequency_penalty', 'frequencyEnabled'], topP: ['top_p', 'topPEnabled'], minP: ['min_p', 'minPEnabled'] };
+    penaltyRows.forEach(function (pair) {
+      const id = pair[0], keys = penaltyFields[id].join(',');
+      const enabled = !!p()[keys.split(',')[1]];
+      body += '<div class="mp-row' + (anyMod(keys) ? ' is-modified' : '') + '" data-mp-mod="' + keys + '"><label class="mp-check-label"><span>' + pair[1] + '</span>' + checkbox(keys.split(',')[1], enabled, pair[1]) + '</label><span class="mp-grow"></span>' + resetButton(keys, pair[1]) + (enabled ? num(penaltyFields[id][0]) : '') + '</div>';
+      if (enabled && (id === 'topP' || id === 'minP')) body += range(penaltyFields[id][0]);
+    });
     return group('sampling', 'branch', '采样', body);
   }
   function renderStructured() {
     const on = !!p().structuredEnabled, schema = p().structuredSchema || '';
     const err = AS._paramsError != null ? AS._paramsError : '';
-    const mod = on || !!schema.trim();
-    let body = '<div class="mp-block' + (mod ? ' is-modified' : '') + '">';
-    body += '<div class="mp-row"><span class="mp-label">结构化输出' + (mod ? ' <span class="mp-dot"></span>' : '') + '</span><span class="mp-grow"></span>' +
-      (mod ? '<button type="button" class="mp-icon-btn" id="mpStructuredReset" title="清除 Schema 并关闭" aria-label="清除 Schema 并关闭">' + icon('trash', 'sm') + '</button>' : '') +
+    const keys = 'structuredEnabled,structuredSchema';
+    const mod = anyMod(keys);
+    let body = '<div class="mp-block' + (mod ? ' is-modified' : '') + '" data-mp-block="' + keys + '">';
+    body += '<div class="mp-row"><span class="mp-label">结构化输出</span><span class="mp-grow"></span>' +
+      '<button type="button" class="mp-icon-btn mp-reset-btn" id="mpStructuredReset" data-mp-reset="' + keys + '" title="恢复默认参数：结构化输出" aria-label="恢复默认参数：结构化输出"' + (mod ? '' : ' hidden') + '>' + icon('trash', 'sm') + '</button>' +
       '<label class="mp-switch"><input type="checkbox" id="mpStructuredToggle"' + (on ? ' checked' : '') + ' aria-label="启用结构化输出"><span></span></label></div>';
     body += '<div class="mp-hint">高级：将 Schema 作为 JSON 输出要求写入系统提示，并在本地校验。当前未接入引擎级强制约束。<button type="button" class="mp-link" id="mpSchemaSample">填入示例</button></div>';
     if (on) body += '<div class="mp-pad"><textarea class="mp-textarea mp-code' + (err ? ' invalid' : '') + '" id="mpSchema" placeholder="Enter a valid JSON schema..." spellcheck="false" aria-label="JSON Schema">' + esc(schema) + '</textarea><div class="mp-hint' + (err ? ' bad' : '') + '" id="mpSchemaHint">' + esc(err || (schema.trim() ? 'JSON Schema 语法有效；发送前会再次校验，响应仍可能不合规。' : '仅本地校验；模型仍可能输出不合规内容。')) + '</div></div>';
@@ -216,7 +238,7 @@
     body += '<div class="mp-kv"><span>当前模型</span><span title="' + esc(model || '未加载') + '">' + esc(model || '未加载') + '</span></div>';
     body += '<div class="mp-kv"><span>草稿模型</span><span>' + esc(eng.draftName || '未配置') + '</span></div>';
     body += '<div class="mp-kv"><span>本地服务</span><span title="' + esc((AS.server && AS.server.base_url) || '') + '">' + esc((AS.server && AS.server.base_url) || '未连接') + '</span></div>';
-    body += row('上下文长度', num('context_length'), { mod: isMod('context_length') });
+    body += row('上下文长度', num('context_length'), { mod: isMod('context_length'), keys: 'context_length', reset: '上下文长度' });
     body += '<div class="mp-hint">发送消息时用于估算上下文预算；下次加载模型时生效。</div>';
     body += '<div class="mp-pad mp-btn-stack"><button type="button" class="mp-wide-btn" id="mpOpenServer">打开本地服务</button><button type="button" class="mp-wide-btn" id="mpOpenSettings">打开设置</button></div>';
     return group('engine', 'cpu', '引擎', body);
@@ -227,7 +249,7 @@
     const notes = (c && Array.isArray(c.notes)) ? c.notes : [];
     let body = '';
     if (open) {
-      body += notes.map((n, i) => '<div class="mp-note"><div class="mp-note-meta"><span>' + esc(new Date(n.createdAt || Date.now()).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) + '</span><button type="button" class="mp-icon-btn" data-mp-rm-note="' + i + '" title="删除笔记" aria-label="删除笔记">' + icon('trash', 'sm') + '</button></div><textarea data-mp-note="' + i + '" rows="2" placeholder="写下笔记…" aria-label="对话笔记">' + esc(n.text || '') + '</textarea></div>').join('');
+      body += notes.map((n, i) => '<div class="mp-note"><div class="mp-note-meta"><span>' + esc(new Date(n.createdAt || Date.now()).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })) + '</span><button type="button" class="mp-icon-btn" data-mp-rm-note="' + i + '" title="删除笔记" aria-label="删除笔记">' + icon('x', 'sm') + '</button></div><textarea data-mp-note="' + i + '" rows="2" placeholder="写下笔记…" aria-label="对话笔记">' + esc(n.text || '') + '</textarea></div>').join('');
       body += '<button type="button" class="mp-add-note" id="mpAddNote"' + (c ? '' : ' disabled') + ' title="' + (c ? '添加笔记' : '先开始一个会话') + '">' + icon('plus', 'sm') + '添加笔记</button>';
     }
     return '<div class="mp-notes"><div class="mp-notes-card"><div class="mp-notes-head"><button type="button" class="mp-notes-toggle" data-mp-notes-toggle aria-expanded="' + open + '">' + icon('list', 'sm') + '<span>对话笔记</span><span class="mp-info" title="笔记保存在当前会话中">' + icon('info', 'sm') + '</span><span class="mp-grow"></span>' + chevron(open) + '</button></div>' + (open ? '<div class="mp-notes-body">' + body + '</div>' : '') + '</div></div>';
@@ -365,6 +387,14 @@
   }
   /* ---------- binding ---------- */
   function markBlock(el, mod) { const b = el.closest('.mp-block'); if (b) b.classList.toggle('is-modified', mod); }
+  function paintRowReset(el, box) {
+    const r = el && el.closest ? el.closest('.mp-row') : null;
+    const keys = r && r.dataset ? r.dataset.mpMod : '';
+    if (!keys) return;
+    const mod = anyMod(keys);
+    r.classList.toggle('is-modified', mod);
+    const rb = r.querySelector('[data-mp-reset]'); if (rb) rb.hidden = !mod;
+  }
   function paintDirty(box) {
     const d = dirty(), pr = currentPreset();
     const disc = $('#mpDiscard', box); if (disc) disc.disabled = !d;
@@ -385,7 +415,7 @@
       const sl = box.querySelector('[data-mp-range="' + k + '"]'); if (sl) sl.value = v;
       const mod = isMod(k);
       inp.classList.toggle('is-modified', mod);
-      const r = inp.closest('.mp-row'); if (r) r.classList.toggle('is-modified', mod);
+      paintRowReset(inp, box);
       AS.save(); paintDirty(box);
     });
     inp.addEventListener('change', () => {
@@ -405,7 +435,7 @@
       const v = normalizeNumber(k, sl.value); if (v === null) return;
       owner[k] = v;
       const inp = box.querySelector('[data-mp-num="' + k + '"]');
-      if (inp) { inp.value = fmt(v); const mod = isMod(k); inp.classList.toggle('is-modified', mod); const r = inp.closest('.mp-row'); if (r) r.classList.toggle('is-modified', mod); }
+      if (inp) { inp.value = fmt(v); const mod = isMod(k); inp.classList.toggle('is-modified', mod); paintRowReset(inp, box); }
       AS.save(); paintDirty(box);
     });
   }
@@ -413,7 +443,7 @@
     if (releaseBindings) { releaseBindings(); releaseBindings = null; }
     let schemaTimer = 0;
     const clearSchemaTimer = () => { if (schemaTimer) { clearTimeout(schemaTimer); schemaTimer = 0; } };
-    $('[data-mp-tab]', box).forEach(b => b.addEventListener('click', () => {
+    $$('[data-mp-tab]', box).forEach(b => b.addEventListener('click', () => {
       const next = b.dataset.mpTab, previous = tab();
       if (next === previous) return;
       state.ui.paramsTab = next; AS.save();
@@ -442,15 +472,21 @@
       p().systemPrompt = sys.value; AS.save();
       const tl = $('#mpSysTokens', box);
       if (tl) tl.innerHTML = tokenLabel(sys.value) + '<span class="mp-info" title="token 数为本地估算，实际以模型分词器为准">' + icon('info', 'sm') + '</span>';
-      markBlock(sys, !!sys.value.trim()); paintDirty(box);
+      const mod = anyMod('systemPrompt'); markBlock(sys, mod); const reset = $('#mpSysClear', box); if (reset) reset.hidden = !mod; paintDirty(box);
     });
-    const sysClear = $('#mpSysClear', box); if (sysClear) sysClear.addEventListener('click', () => { p().systemPrompt = ''; AS.saveNow(); mount(); });
     const sysEd = $('#mpSysEditor', box); if (sysEd) sysEd.addEventListener('click', openSystemEditor);
     $$('[data-mp-check]', box).forEach(cb => cb.addEventListener('change', () => { p()[cb.dataset.mpCheck] = cb.checked; AS.saveNow(); mount(); }));
     $$('[data-mp-select]', box).forEach(s => s.addEventListener('change', () => { p()[s.dataset.mpSelect] = s.value; AS.saveNow(); mount(); }));
     $$('[data-mp-num]', box).forEach(inp => bindNumber(inp, box));
     $$('[data-mp-range]', box).forEach(sl => bindRange(sl, box));
-    $$('[data-mp-reset]', box).forEach(b => b.addEventListener('click', () => { const k = b.dataset.mpReset; p()[k] = AS.clone(AS.DEFAULT_PARAMS[k]); AS.saveNow(); mount(); }));
+    $$('[data-mp-reset]', box).forEach(b => b.addEventListener('click', () => {
+      const keys = String(b.dataset.mpReset || '').split(',').filter(Boolean);
+      const owner = p();
+      keys.forEach(k => { if (Object.prototype.hasOwnProperty.call(AS.DEFAULT_PARAMS, k)) owner[k] = AS.clone(AS.DEFAULT_PARAMS[k]); });
+      if (keys.some(k => k.indexOf('structured') === 0)) AS._paramsError = '';
+      AS.saveNow(); mount();
+      if (AS.toast) AS.toast('已恢复默认参数', 'info', 1400);
+    }));
     const stop = $('#mpStopInput', box);
     if (stop) stop.addEventListener('keydown', e => {
       if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addStopString(stop.value.trim()); }
@@ -458,7 +494,6 @@
     });
     $$('[data-mp-rm-stop]', box).forEach(b => b.addEventListener('click', () => { p().stopStrings.splice(+b.dataset.mpRmStop, 1); AS.saveNow(); mount(); }));
     const structured = $('#mpStructuredToggle', box); if (structured) structured.addEventListener('change', () => { p().structuredEnabled = structured.checked; AS._paramsError = ''; AS.saveNow(); mount(); });
-    const structuredReset = $('#mpStructuredReset', box); if (structuredReset) structuredReset.addEventListener('click', () => { p().structuredEnabled = false; p().structuredSchema = ''; AS._paramsError = ''; AS.saveNow(); mount(); });
     const sample = $('#mpSchemaSample', box);
     if (sample) sample.addEventListener('click', () => { p().structuredEnabled = true; p().structuredSchema = '{\n  "type": "object",\n  "properties": {\n    "answer": { "type": "string" }\n  },\n  "required": ["answer"]\n}'; AS._paramsError = ''; AS.saveNow(); mount(); });
     const schema = $('#mpSchema', box);
@@ -475,6 +510,7 @@
       schema.addEventListener('input', () => {
         if (schemaParams !== p()) return;
         schemaParams.structuredSchema = schema.value;
+        const mod = anyMod('structuredEnabled,structuredSchema'); markBlock(schema, mod); const reset = $('#mpStructuredReset', box); if (reset) reset.hidden = !mod;
         AS.save(); paintDirty(box);
         clearSchemaTimer();
         schemaTimer = setTimeout(() => { schemaTimer = 0; validate(); }, 180);
@@ -670,7 +706,7 @@
       { icon: 'copy', label: '复制当前预设', disabled: !pr, onClick: duplicatePreset },
       { icon: 'edit', label: '重命名当前预设', disabled: !pr || pr.builtin, onClick: renamePreset },
       '-',
-      { icon: 'trash', label: '删除当前预设', danger: true, disabled: !pr || pr.builtin, onClick: deletePreset }
+      { icon: 'x', label: '删除当前预设', danger: true, disabled: !pr || pr.builtin, onClick: deletePreset }
     ], r.right - 230, r.bottom + 4, { align: 'right', minWidth: 230 });
   }
 

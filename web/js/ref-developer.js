@@ -514,31 +514,6 @@
     state.serverPage = 'local'; state.ui.serverPage = 'local'; AS.save();
     AS.renderServer(); AS.renderSidebar();
   }
-  function unloadedLanguageModels() {
-    const live = Object.create(null); serviceInstances().forEach(row => { live[row.id] = 1; });
-    return ((AS.lib && AS.lib.models) || []).filter(m => m && m.id && m.type === 'LLM' && !m.role && !live[m.id]);
-  }
-  async function openServiceLoadPicker(anchor) {
-    noteDevAction();
-    if (!(AS.lib && AS.lib.loaded) && typeof AS.fetchLibrary === 'function') { try { await AS.fetchLibrary(); } catch (_) {} }
-    if (!AS.openLoadModal) { AS.toast('加载模型弹窗未就绪', 'warn'); return; }
-    const active = serviceInstances(), candidates = unloadedLanguageModels();
-    // Preserve the configured model as the first-run default. Once anything is
-    // resident or loading, choose an unloaded language model instead of reopening
-    // the already-live model's dialog.
-    if (!active.length) { AS.openLoadModal(candidates.find(m => m.configured) || candidates[0]); return; }
-    if (!candidates.length) { AS.closeMenus(); AS.toast('没有其他待加载的语言模型；可在 Loaded Models 中逐个卸载已加载实例。', 'info', 3600); return; }
-    if (candidates.length === 1) { AS.openLoadModal(candidates[0]); return; }
-    const r = anchor.getBoundingClientRect();
-    const items = [{ title: '选择要加载的模型' }].concat(candidates.map(m => ({
-      icon: 'cube', label: m.name || m.id, sub: libModelSizeLabel(m),
-      onClick: function () { AS.openLoadModal(m); }
-    })));
-    AS.openMenu(items, Math.max(8, Math.min(r.right - 320, innerWidth - 336)), r.bottom + 6, { minWidth: 320, flip: true });
-  }
-  function libModelSizeLabel(m) {
-    const n = Number(m && m.size_bytes) || 0; return n > 0 ? devModelBytes(n) : '';
-  }
   function bindCommon(root) {
     const at = $('#devAsideToggle', root); if (at) at.onclick = toggleAside;
     $$('.dev-server-check', root).forEach(el => el.onchange = () => { noteDevAction(); setServerEnabled(el.checked); });
@@ -546,7 +521,15 @@
     const mb = $('#devMcpBtn', root); if (mb) mb.onclick = openMcp;
     const cu = $('#devCopyUrl', root); if (cu) cu.onclick = () => { noteDevAction(); AS.copy(origin(), '已复制服务地址'); };
     const lm = $('#devLoadModel', root);
-    if (lm) lm.onclick = () => { openServiceLoadPicker(lm); };
+    if (lm) lm.onclick = async () => {
+      noteDevAction();
+      if (!(AS.lib && AS.lib.loaded) && typeof AS.fetchLibrary === 'function') { try { await AS.fetchLibrary(); } catch (_) {} }
+      // Load Model is the service-page entry to the same model chooser used by
+      // the chat toolbar. Selecting an unloaded model then opens the shared
+      // load editor; the service owns no picker markup or styles of its own.
+      if (AS.openModelMenu) AS.openModelMenu(lm);
+      else AS.toast('模型选择器未就绪', 'warn');
+    };
   }
 
   /* ---------------- local server page ---------------- */

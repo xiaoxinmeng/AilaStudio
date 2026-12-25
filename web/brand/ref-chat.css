@@ -396,7 +396,11 @@ html[data-theme="dark"] .qm-eject{background:#f4f3ff;color:#4d3be0}
 .ref-load-modal .lm-row-btn .icon{width:15px;height:15px}
 /* K/V cache quantization: compact experimental overrides, with the reset and type selector aligned to the right. */
 .ref-load-modal .lm-quant-row{position:relative}
-.ref-load-modal .lm-quant-row.is-enabled::before{content:"";position:absolute;left:-22px;top:2px;width:2px;height:24px;border-radius:0 2px 2px 0;background:var(--accent);pointer-events:none}
+/* Blue identifies a deviation from the factory target; enablement alone stays neutral. */
+.ref-load-modal .lm-field.is-modified>.lm-field-head>label::after{content:"";display:inline-block;width:6px;height:6px;margin-left:6px;border-radius:50%;background:var(--accent);vertical-align:middle;pointer-events:none}
+.ref-load-modal .lm-field-actions{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;margin-left:auto;min-width:0}
+.ref-load-modal .lm-reset-btn[hidden]{display:none!important}
+.ref-load-modal .lm-field.is-modified>.lm-field-head .lm-num,.ref-load-modal .lm-field.is-modified>.lm-field-head .lm-select-live,.ref-load-modal .lm-field.is-modified>.lm-field-head .lm-quant-select,.ref-load-modal .lm-field.is-modified>.lm-text-input{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,var(--control-border))}
 .ref-load-modal .lm-quant-row .lm-field-head{justify-content:flex-start;gap:7px}
 .ref-load-modal .lm-quant-badge{display:inline-flex;align-items:center;height:20px;padding:0 9px;border:1px solid var(--control-border);border-radius:10px;background:var(--surface-raised);color:var(--muted);font-size:10px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0}
 .ref-load-modal .lm-quant-check{appearance:none;-webkit-appearance:none;position:relative;display:inline-block;width:14px;height:14px;border:1px solid var(--control-border-hover);border-radius:3px;background:var(--surface-raised);accent-color:auto;cursor:pointer;flex-shrink:0}

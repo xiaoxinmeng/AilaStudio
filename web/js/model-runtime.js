@@ -110,9 +110,11 @@
     if (!AS || typeof AS.api !== 'function') throw new Error('Aila API transport is unavailable');
     return AS;
   }
-  async function startModel(modelId) {
+  async function startModel(modelId, loadConfig) {
     var id = String(modelId || '').trim(); if (!id) throw new Error('model_id is required');
-    return commandTransport().api('/api/engine/start', { method:'POST', body:{ wait:false, model_id:id } });
+    var body = { wait:false, model_id:id };
+    if (loadConfig && typeof loadConfig === 'object') body.load_config = loadConfig;
+    return commandTransport().api('/api/engine/start', { method:'POST', body:body });
   }
   async function stopModel(modelId) {
     var id = String(modelId || '').trim(); if (!id) throw new Error('model_id is required');

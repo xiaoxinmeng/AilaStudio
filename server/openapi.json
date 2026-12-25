@@ -33,6 +33,22 @@
         "summary": "保存模型默认值"
       }
     },
+    "/api/model-load-configs": {
+      "get": {
+        "summary": "列出按模型保存的加载配置"
+      }
+    },
+    "/api/model-load-configs/{model_id}": {
+      "get": {
+        "summary": "读取有效加载配置及来源"
+      },
+      "put": {
+        "summary": "合并校验并原子保存模型加载配置"
+      },
+      "delete": {
+        "summary": "删除模型保存的加载配置"
+      }
+    },
     "/api/chat/completions": {
       "post": {
         "summary": "校验并代理流式或非流式对话"

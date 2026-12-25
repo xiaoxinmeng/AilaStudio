@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
@@ -30,10 +31,15 @@ RELEASES_API = "https://api.github.com/repos/" + ENGINE_REPO + "/releases?per_pa
 RELEASES_PAGE = "https://github.com/" + ENGINE_REPO + "/releases"
 RELEASES_ATOM = RELEASES_PAGE + ".atom"
 USER_AGENT = "AilaStudio-RuntimeManager/1.0"
+# The release checksum always comes from the official release metadata. When
+# the official asset connection is unavailable, an optional transfer mirror can
+# carry the same immutable bytes; they are accepted only after SHA-256 matches.
+DEFAULT_RUNTIME_MIRRORS = ("https://gh-proxy.com/",)
+RUNTIME_MIRRORS_ENV = "AILA_RUNTIME_MIRRORS"
 CATALOG_TTL = 300.0
 MAX_ARCHIVE_BYTES = 900 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 2048 * 1024 * 1024
-REQUIRED_FILES = ("AilaServer.exe", "AilaShared.dll", "AilaInference.dll", "AilaWorker.exe")
+REQUIRED_FILES = ("AilaServer.exe", "AilaShared.dll", "AilaInference.dll", "aila_runtime/AilaWorker.exe")
 ENGINE_LOG_LEVELS = ("verbose", "debug", "info", "warning", "error")
 
 
@@ -475,7 +481,7 @@ class RuntimeManager:
             existing = self.jobs.get(version)
             if existing and existing.get("status") in ("queued", "downloading", "verifying", "extracting"):
                 return dict(existing)
-            job = {"version": version, "status": "queued", "bytes": 0, "total": int(asset.get("size") or 0), "percent": 0, "error": "", "started_at": _stamp(), "finished_at": "", "auto": bool(auto), "cancel": threading.Event()}
+            job = {"version": version, "status": "queued", "bytes": 0, "total": int(asset.get("size") or 0), "percent": 0, "error": "", "started_at": _stamp(), "finished_at": "", "auto": bool(auto), "source": "pending", "attempts": 0, "cancel": threading.Event()}
             self.jobs[version] = job
         self._log("Aila engine download queued: " + version)
         threading.Thread(target=self._run_download, args=(version, asset, job), daemon=True, name="aila-runtime-download-" + version).start()
@@ -489,6 +495,36 @@ class RuntimeManager:
         with self._jobs_lock:
             job.update(fields)
 
+    @staticmethod
+    def _runtime_mirror_prefixes():
+        raw = os.environ.get(RUNTIME_MIRRORS_ENV)
+        values = DEFAULT_RUNTIME_MIRRORS if raw is None else tuple(x.strip() for x in re.split(r"[;,\r\n]+", raw) if x.strip())
+        prefixes = []
+        for value in values:
+            parsed = urllib.parse.urlparse(value)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
+                continue
+            prefix = value.rstrip("/") + "/"
+            if prefix not in prefixes:
+                prefixes.append(prefix)
+        return tuple(prefixes)
+
+    def _runtime_download_sources(self, asset):
+        """Official URL first, then configured total-transfer mirrors.
+
+        A mirror only changes where the bytes travel. The expected SHA-256 is
+        still the official release digest and every candidate must match it.
+        Setting AILA_RUNTIME_MIRRORS to an empty string disables fallback.
+        """
+        official = str(asset.get("url") or "")
+        sources = [("official", official)]
+        if official.startswith("https://github.com/"):
+            for prefix in self._runtime_mirror_prefixes():
+                url = prefix + official
+                host = urllib.parse.urlparse(url).hostname or "configured"
+                sources.append(("mirror:" + host, url))
+        return sources
+
     def _run_download(self, version, asset, job):
         self.engines_dir.mkdir(parents=True, exist_ok=True)
         archive = self.engines_dir / ("." + version + "." + uuid.uuid4().hex[:8] + ".zip.part")
@@ -496,39 +532,57 @@ class RuntimeManager:
         staging = self.engines_dir / (".staging-" + version + "-" + uuid.uuid4().hex[:8])
         final_dir = self.engines_dir / version
         try:
-            self._update_job(job, status="downloading")
-            req = urllib.request.Request(asset["url"], headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
-            digest = hashlib.sha256()
-            written = 0
-            with urllib.request.urlopen(req, timeout=30) as resp, open(archive, "wb") as out:
-                total = int(resp.headers.get("Content-Length") or asset.get("size") or 0)
-                if total > MAX_ARCHIVE_BYTES:
-                    raise ValueError("安装包超过允许的最大体积")
-                while True:
-                    if job["cancel"].is_set():
-                        raise DownloadCancelled()
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > MAX_ARCHIVE_BYTES:
-                        raise ValueError("下载内容超过允许的最大体积")
-                    out.write(chunk)
-                    digest.update(chunk)
-                    percent = min(100, int(written * 100 / total)) if total else 0
-                    self._update_job(job, bytes=written, total=total, percent=percent)
-            if job["cancel"].is_set():
-                raise DownloadCancelled()
-            self._update_job(job, status="verifying", bytes=written, percent=100)
-            actual = digest.hexdigest()
             expected = str(asset.get("sha256") or "").lower()
             if not expected:
                 raise ValueError("官方 Release 未提供 SHA-256 校验值，无法验证安装包")
-            if actual != expected:
-                raise ValueError("SHA-256 校验失败：下载包与官方 Release 不一致")
-            if not zipfile.is_zipfile(archive):
-                raise ValueError("下载文件不是有效的 ZIP 安装包")
-            self._update_job(job, status="extracting")
+            sources = self._runtime_download_sources(asset)
+            failures = []
+            actual = ""
+            written = 0
+            for index, (source_label, source_url) in enumerate(sources):
+                if job["cancel"].is_set():
+                    raise DownloadCancelled()
+                digest = hashlib.sha256()
+                written = 0
+                self._update_job(job, status="downloading", bytes=0, percent=0, error="", source=source_label, attempts=index + 1)
+                try:
+                    req = urllib.request.Request(source_url, headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
+                    with urllib.request.urlopen(req, timeout=30) as resp, open(archive, "wb") as out:
+                        total = int(resp.headers.get("Content-Length") or asset.get("size") or 0)
+                        if total > MAX_ARCHIVE_BYTES:
+                            raise ValueError("安装包超过允许的最大体积")
+                        while True:
+                            if job["cancel"].is_set():
+                                raise DownloadCancelled()
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_ARCHIVE_BYTES:
+                                raise ValueError("下载内容超过允许的最大体积")
+                            out.write(chunk)
+                            digest.update(chunk)
+                            percent = min(100, int(written * 100 / total)) if total else 0
+                            self._update_job(job, bytes=written, total=total, percent=percent)
+                    if job["cancel"].is_set():
+                        raise DownloadCancelled()
+                    self._update_job(job, status="verifying", bytes=written, percent=100, error="")
+                    actual = digest.hexdigest()
+                    if actual != expected:
+                        raise ValueError("SHA-256 校验失败：下载包与官方 Release 不一致")
+                    if not zipfile.is_zipfile(archive):
+                        raise ValueError("下载文件不是有效的 ZIP 安装包")
+                    break
+                except DownloadCancelled:
+                    raise
+                except Exception as exc:
+                    reason = str(getattr(exc, "reason", None) or str(exc) or exc.__class__.__name__)[:500]
+                    failures.append(source_label + ": " + reason)
+                    if index + 1 >= len(sources):
+                        raise RuntimeError("；".join(failures)) from exc
+                    self._log("Aila engine source failed, trying next: " + source_label + " · " + reason)
+                    self._update_job(job, status="downloading", bytes=0, percent=0, error=reason)
+            self._update_job(job, status="extracting", error="")
             extract_dir.mkdir(parents=True, exist_ok=False)
             with zipfile.ZipFile(archive) as zf:
                 members = zf.infolist()
@@ -559,12 +613,13 @@ class RuntimeManager:
             else:
                 os.replace(str(extract_dir), str(staging))
             exe = staging / "AilaServer.exe"
-            if not exe.is_file():
-                raise ValueError("安装包缺少 AilaServer.exe")
+            missing = [name for name in REQUIRED_FILES if not (staging / name).is_file()]
+            if missing:
+                raise ValueError("安装包缺少运行组件：" + ", ".join(missing))
             os.replace(str(staging), str(final_dir))
             exe = final_dir / "AilaServer.exe"
-            self._write_json(final_dir / ".aila-runtime.json", {"version": version, "source": RELEASES_PAGE, "asset": asset.get("name"), "sha256": actual, "installed_at": _stamp()})
-            self.registry[_norm(exe)] = {"path": str(exe), "version": version, "source": "downloaded", "installed_at": _stamp(), "sha256": actual}
+            self._write_json(final_dir / ".aila-runtime.json", {"version": version, "source": RELEASES_PAGE, "asset": asset.get("name"), "sha256": actual, "transfer_source": job.get("source"), "installed_at": _stamp()})
+            self.registry[_norm(exe)] = {"path": str(exe), "version": version, "source": "downloaded", "installed_at": _stamp(), "sha256": actual, "transfer_source": job.get("source")}
             self._save_registry()
             with self._config_lock:
                 self.config["engine_exe"] = str(exe)

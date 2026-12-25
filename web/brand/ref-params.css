@@ -90,7 +90,7 @@
 /* fields */
 .mp-num { width: 78px; height: 26px; flex: 0 0 auto; padding: 0 7px; text-align: right; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .mp-num:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.mp-num.is-modified { color: var(--warn); }
+.mp-num.is-modified { color: var(--accent); }
 .mp-num:disabled { opacity: .55; }
 .mp-select { height: 26px; max-width: 160px; padding: 0 6px; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; font-size: 11.5px; }
 .mp-select.mp-wide { flex: 1 1 auto; max-width: none; min-width: 0; }
@@ -131,6 +131,15 @@
 .mp-icon-btn { width: 22px; height: 22px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--muted); }
 .mp-icon-btn:hover:not(:disabled) { background: var(--soft-2); color: var(--text); }
 .mp-icon-btn:disabled { opacity: .4; }
+/* Trash in parameter areas is exclusively a per-row restore-to-default action. */
+.mp-reset-btn[hidden] { display: none !important; }
+.mp-reset-btn { color: var(--muted); }
+.mp-reset-btn:hover:not(:disabled) { color: var(--accent); }
+/* Modified items get an explicit blue dot; active switches keep their control state. */
+.mp-row.is-modified > .mp-label::after, .mp-row.is-modified > .mp-check-label::after,
+.mp-block.is-modified > .mp-row > .mp-label::after, .mp-block.is-modified > .mp-row > .mp-sub-label::after {
+  content: ""; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent);
+}
 .mp-chips { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; padding-bottom: 2px; }
 .mp-chip { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 20px; padding: 0 4px 0 6px; border-radius: 5px; background: var(--soft-2); color: var(--text-2); font-size: 10.8px; }
 .mp-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

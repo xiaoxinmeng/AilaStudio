@@ -104,7 +104,7 @@
   function renderHead() {
     const t = tab();
     return '<div class="mp-head">' +
-      '<div class="mp-tabs" role="tablist" aria-label="参数面板视图">' +
+      '<div class="mp-tabs" role="tablist" aria-label="参数面板视图" data-mp-active="' + t + '">' +
         '<button type="button" class="mp-tab' + (t === 'wrench' ? ' active' : '') + '" role="tab" aria-selected="' + (t === 'wrench') + '" data-mp-tab="wrench" title="引擎与上下文">' + icon('wrench') + '</button>' +
         '<button type="button" class="mp-tab' + (t === 'sliders' ? ' active' : '') + '" role="tab" aria-selected="' + (t === 'sliders') + '" data-mp-tab="sliders" title="模型参数">' + icon('sliders') + '</button>' +
       '</div>' +
@@ -411,7 +411,14 @@
     if (releaseBindings) { releaseBindings(); releaseBindings = null; }
     let schemaTimer = 0;
     const clearSchemaTimer = () => { if (schemaTimer) { clearTimeout(schemaTimer); schemaTimer = 0; } };
-    $$('[data-mp-tab]', box).forEach(b => b.addEventListener('click', () => { state.ui.paramsTab = b.dataset.mpTab; AS.save(); mount(); }));
+    $('[data-mp-tab]', box).forEach(b => b.addEventListener('click', () => {
+      const next = b.dataset.mpTab, previous = tab();
+      if (next === previous) return;
+      state.ui.paramsTab = next; AS.save();
+      mount();
+      const tabs = box.querySelector('.mp-tabs');
+      if (tabs) { tabs.setAttribute('data-mp-active', next); tabs.setAttribute('data-mp-from', previous); }
+    }));
     const disc = $('#mpDiscard', box); if (disc) disc.addEventListener('click', discardParams);
     const save = $('#mpSave', box); if (save) save.addEventListener('click', saveParams);
     const sel = $('#mpPresetSelect', box);

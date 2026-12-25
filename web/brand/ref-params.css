@@ -192,3 +192,8 @@
 @keyframes mp-tab-to-wrench{from{transform:translateX(100%)}to{transform:translateX(0)}}
 @keyframes mp-tab-ink{from{color:var(--muted)}to{color:#fff}}
 @media(prefers-reduced-motion:reduce){.mp-tabs::before,.mp-tab.active{animation:none!important}}
+
+/* Speculative decoding is load-time configuration, not an editable runtime selector. */
+.mp-panel .mp-spec-state{display:flex;align-items:flex-start;gap:7px;margin:2px var(--mp-pad) 5px;color:var(--text-2);font-size:11.5px;font-weight:500;line-height:1.55}
+.mp-panel .mp-spec-state .icon{flex:0 0 auto;margin-top:3px;color:var(--muted)}
+.mp-panel .mp-spec-guide{padding:0 var(--mp-pad);margin:0 0 4px;line-height:1.65}

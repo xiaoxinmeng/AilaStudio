@@ -191,17 +191,19 @@
   }
   function renderSpeculative() {
     const eng = AS.engine || {};
-    const draft = eng.draftName || '';
+    const ready = !!eng.ready;
+    const draft = ready ? (eng.draftName || '') : '';
     let body = '';
-    if (!eng.ready) {
-      body += '<div class="mp-row"><span class="mp-label mp-warn-label">' + icon('alert', 'sm') + '请先加载模型</span><button type="button" class="mp-kbd-btn" id="mpOpenModelPicker">Ctrl + L</button></div>';
-      body += '<div class="mp-row"><select class="mp-select mp-wide" disabled aria-label="草稿模型"><option>选择兼容的草稿模型</option></select><button type="button" class="mp-icon-btn" disabled aria-label="清除草稿模型">' + icon('x', 'sm') + '</button></div>';
+    if (!ready) {
+      const loading = eng.state === 'loading';
+      body += '<div class="mp-spec-state">' + icon(loading ? 'clock' : 'info', 'sm') + '<span>' + (loading ? '主模型加载中，草稿模型将在就绪后启用。' : '请先加载主模型，加载时再配置草稿模型。') + '</span></div>';
+      body += '<div class="mp-hint mp-spec-guide">投机解码跟随模型加载配置：请在“加载模型”中打开高级加载参数，再在“投机解码”中选择与主模型兼容的草稿模型。</div>';
     } else if (draft) {
-      body += '<div class="mp-row"><span class="mp-label">草稿模型</span><span class="mp-value" title="' + esc(draft) + '">' + esc(draft) + '</span></div>';
-      body += '<div class="mp-hint">投机阈值与最小草稿长度由引擎加载配置决定。</div>';
+      body += '<div class="mp-row"><span class="mp-label">草稿模型已启用</span><span class="mp-value" title="' + esc(draft) + '">' + esc(draft) + '</span></div>';
+      body += '<div class="mp-hint">当前草稿模型随主模型一起加载；投机阈值与最小草稿长度由引擎加载配置决定。</div>';
     } else {
       body += '<div class="mp-row"><span class="mp-label">草稿模型</span><span class="mp-muted">未配置</span></div>';
-      body += '<div class="mp-hint">受管引擎未提供草稿模型，投机解码保持关闭。</div>';
+      body += '<div class="mp-hint">当前主模型未启用投机解码。如需草稿模型，请在下次加载模型时通过高级加载参数配置并重新加载。</div>';
     }
     return group('speculative', 'zap', '投机解码', body, draft ? '<span class="mp-badge">' + esc(draft) + '</span>' : '');
   }

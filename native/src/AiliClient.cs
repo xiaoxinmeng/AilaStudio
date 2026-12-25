@@ -36,6 +36,7 @@ namespace AiliNative
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern IntPtr CreateMutexW(IntPtr lpMutexAttributes, bool bInitialOwner, string lpName);
         [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool ReleaseMutex(IntPtr hMutex);
         [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int virtualKey);
         [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("dwmapi.dll")] internal static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
     }
@@ -870,7 +871,26 @@ namespace AiliNative
             Controls.Clear();
             Controls.Add(web);
             _web = web;
+            var ignoredWarm = WarmTrayPopupAsync();
             return true;
+        }
+
+        private async Task WarmTrayPopupAsync()
+        {
+            try
+            {
+                if (!File.Exists(_trayMenuPath) || _trayPopup != null && !_trayPopup.IsDisposed) return;
+                CoreWebView2Environment warmEnv = await EnsureWebEnvironmentAsync();
+                if (_shutdownRunning || _shutdownComplete || IsDisposed || _closing) return;
+                if (_trayPopup != null && !_trayPopup.IsDisposed) return;
+                TrayFlyoutForm popup = new TrayFlyoutForm(warmEnv, _trayMenuPath, _trayMenuStateJson, OnTrayPopupAction, _log);
+                _trayPopup = popup;
+                popup.FormClosed += OnTrayPopupClosed;
+                popup.Dismissed += OnTrayPopupDismissed;
+                popup.Prepare();
+                _log.Write("tray popup warmed hidden");
+            }
+            catch (Exception ex) { _log.Write("tray popup warmup deferred " + ex.GetType().Name + ": " + ex.Message); }
         }
 
         private static string BuildTokenInjectionScript(string token, string studioBaseUrl)
@@ -1070,8 +1090,8 @@ namespace AiliNative
             if (e == null || e.Button != MouseButtons.Right || _shutdownRunning || _shutdownComplete || IsDisposed) return;
             // A right-click on the tray icon while our popup is visible first deactivates/closes it.
             // Do not immediately reopen on the MouseUp belonging to that same dismiss gesture.
-            if ((DateTime.UtcNow - _trayPopupClosedAt).TotalMilliseconds < 220) return;
-            if (_trayPopup != null && !_trayPopup.IsDisposed) { CloseTrayPopup(); return; }
+            if ((DateTime.UtcNow - _trayPopupClosedAt).TotalMilliseconds < 180) return;
+            if (_trayPopup != null && !_trayPopup.IsDisposed && _trayPopup.Visible) { CloseTrayPopup(); return; }
             if (_trayPopupOpening) return;
             var ignored = OpenTrayPopupAsync();
         }
@@ -1090,14 +1110,34 @@ namespace AiliNative
                 Task refresh = RefreshTrayStateAsync();
                 CoreWebView2Environment env = await EnsureWebEnvironmentAsync();
                 if (_shutdownRunning || _shutdownComplete || IsDisposed || _closing) return;
-                if (_trayPopup != null && !_trayPopup.IsDisposed) return;
                 ApplyTrayState();
-                TrayFlyoutForm popup = new TrayFlyoutForm(env, _trayMenuPath, _trayMenuStateJson, OnTrayPopupAction, _log);
-                _trayPopup = popup;
-                popup.FormClosed += OnTrayPopupClosed;
+                TrayFlyoutForm popup = _trayPopup;
+                bool reused = popup != null && !popup.IsDisposed;
+                if (!reused)
+                {
+                    popup = new TrayFlyoutForm(env, _trayMenuPath, _trayMenuStateJson, OnTrayPopupAction, _log);
+                    _trayPopup = popup;
+                    popup.FormClosed += OnTrayPopupClosed;
+                    popup.Dismissed += OnTrayPopupDismissed;
+                    popup.Prepare();
+                }
+                else if (popup.Visible) return;
+                popup.UpdateState(_trayMenuStateJson);
+                if (!popup.IsReady)
+                {
+                    Task ready = popup.WaitReadyAsync();
+                    Task finished = await Task.WhenAny(ready, Task.Delay(2500));
+                    if (!ReferenceEquals(finished, ready) || !popup.IsReady || _shutdownRunning || _shutdownComplete || IsDisposed)
+                    {
+                        _log.Write("tray menu hidden until first paint ready timedOut=" + (!ReferenceEquals(finished, ready)).ToString());
+                        return;
+                    }
+                }
                 PositionTrayPopup(popup);
-                popup.Show();
-                _log.Write("tray menu shown css=true class=TrayFlyoutForm bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
+                int enterOffset = popup.Top < Cursor.Position.Y ? 8 : -8;
+                Point resting = popup.Location;
+                popup.ShowAnimated(resting, enterOffset);
+                _log.Write("tray menu shown reused=" + reused.ToString() + " animated=true bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
                 await refresh;
             }
             catch (Exception ex)
@@ -1133,7 +1173,13 @@ namespace AiliNative
             TrayFlyoutForm closed = sender as TrayFlyoutForm;
             if (Object.ReferenceEquals(_trayPopup, closed)) _trayPopup = null;
             _trayPopupClosedAt = DateTime.UtcNow;
-            _log.Write("tray menu closed");
+            _log.Write("tray menu disposed");
+        }
+
+        private void OnTrayPopupDismissed()
+        {
+            _trayPopupClosedAt = DateTime.UtcNow;
+            _log.Write("tray menu hidden animated=true");
         }
 
         private void CloseTrayPopup()
@@ -1449,7 +1495,13 @@ namespace AiliNative
         private void CleanupTrayAndMutex()
         {
             try { _trayTimer.Stop(); _trayTimer.Dispose(); } catch { }
-            try { CloseTrayPopup(); } catch { }
+            try
+            {
+                TrayFlyoutForm popup = _trayPopup;
+                _trayPopup = null;
+                if (popup != null) { popup.ReuseOnClose = false; popup.Close(); popup.Dispose(); }
+            }
+            catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             if (_ownsMutex && _mutex != IntPtr.Zero) { try { NativeMethods.ReleaseMutex(_mutex); } catch { } _ownsMutex = false; }
             if (_mutex != IntPtr.Zero) { try { NativeMethods.CloseHandle(_mutex); } catch { } _mutex = IntPtr.Zero; }

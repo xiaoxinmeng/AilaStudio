@@ -27,6 +27,20 @@ namespace AiliNative
         private bool _activatedOnce;
         private bool _disposed;
         private bool _initializationStarted;
+        private Timer _motionTimer;
+        private bool _hiding;
+        private int _motionFrame;
+        private Point _restLocation;
+        private int _direction = 1;
+        private readonly System.Threading.Tasks.TaskCompletionSource<bool> _readySource = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        private Timer _outsideTimer;
+        private bool _outsideArmed;
+
+        public bool IsHiding { get { return _hiding; } }
+        public bool IsReady { get { return _ready; } }
+        public System.Threading.Tasks.Task WaitReadyAsync() { return _readySource.Task; }
+        public bool ReuseOnClose { get; set; }
+        public event Action Dismissed;
 
         public TrayFlyoutForm(CoreWebView2Environment environment, string menuPath, string stateJson, Action<string> onAction, ClientLog log)
         {
@@ -45,6 +59,101 @@ namespace AiliNative
             BackColor = PrefersDark() ? Color.FromArgb(27, 27, 29) : Color.FromArgb(255, 255, 255);
             Text = "Aila Studio";
             Size = new Size(LogicalWidth, LogicalHeight);
+            ReuseOnClose = true;
+        }
+
+        // Create the handle (and therefore the WebView2 tree) while hidden, so the first right-click
+        // does not pay the browser startup cost. The same warmed form is reused for later openings.
+        public void Prepare()
+        {
+            if (_disposed || IsDisposed) return;
+            if (!IsHandleCreated) { IntPtr ignored = Handle; }
+        }
+
+        private void AnimatePage(string kind, int offset)
+        {
+            try
+            {
+                if (_disposed || _web == null || _web.IsDisposed || _web.CoreWebView2 == null) return;
+                string script = "window.AilaTray && window.AilaTray.animate('" + kind + "'," + offset.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+                var ignored = _web.CoreWebView2.ExecuteScriptAsync(script);
+            }
+            catch { }
+        }
+
+        // Restore is already positioned and painted by the resident form. Move it a few pixels toward
+        // its resting place over eight frames while CSS fades the content. No new WebView is created.
+        public void ShowAnimated(Point restLocation, int enterOffsetY)
+        {
+            if (_disposed || IsDisposed) return;
+            _restLocation = restLocation;
+            _direction = enterOffsetY > 0 ? 1 : -1;
+            _hiding = false;
+            _motionFrame = 0;
+            Location = new Point(restLocation.X, restLocation.Y + enterOffsetY);
+            if (_motionTimer == null)
+            {
+                _motionTimer = new Timer();
+                _motionTimer.Interval = 15;
+                _motionTimer.Tick += OnMotionTick;
+            }
+            if (_outsideTimer == null)
+            {
+                _outsideTimer = new Timer { Interval = 24 };
+                _outsideTimer.Tick += OnOutsideTick;
+            }
+            _outsideArmed = false;
+            Show();
+            AnimatePage("enter", enterOffsetY);
+            _motionTimer.Start();
+            _outsideTimer.Start();
+        }
+
+        // Win11 taskbar / Start clicks do not reliably deactivate a topmost tool flyout. Observe
+        // physical press state only while visible; an outside press begins the normal exit animation.
+        private void OnOutsideTick(object sender, EventArgs e)
+        {
+            if (_disposed || IsDisposed || !Visible || _hiding) return;
+            bool down = (NativeMethods.GetAsyncKeyState(0x01) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if (!down) { _outsideArmed = true; return; }
+            if (!_outsideArmed) return; // the release of the tray-opening right click arms detection
+            Point pointer = Cursor.Position;
+            if (!Bounds.Contains(pointer)) DismissAnimated();
+        }
+
+        public void DismissAnimated()
+        {
+            if (_disposed || IsDisposed || !Visible || _hiding) return;
+            _hiding = true;
+            _motionFrame = 0;
+            if (_motionTimer == null) return;
+            AnimatePage("leave", _direction);
+            _motionTimer.Start();
+        }
+
+        private void OnMotionTick(object sender, EventArgs e)
+        {
+            _motionFrame++;
+            if (_hiding)
+            {
+                double t = Math.Min(1.0, _motionFrame / 7.0);
+                double eased = t * t;
+                Location = new Point(_restLocation.X, _restLocation.Y + (int)Math.Round(_direction * 5.0 * eased));
+                if (_motionFrame >= 7)
+                {
+                    _motionTimer.Stop();
+                    if (_outsideTimer != null) _outsideTimer.Stop();
+                    Hide();
+                    Action done = Dismissed;
+                    if (done != null) { try { done(); } catch { } }
+                }
+                return;
+            }
+            double p = Math.Min(1.0, _motionFrame / 8.0);
+            double outCubic = 1.0 - Math.Pow(1.0 - p, 3.0);
+            int remaining = (int)Math.Round(_direction * 8.0 * (1.0 - outCubic));
+            Location = new Point(_restLocation.X, _restLocation.Y + remaining);
+            if (_motionFrame >= 8) { _motionTimer.Stop(); Location = _restLocation; }
         }
 
         protected override CreateParams CreateParams
@@ -74,7 +183,7 @@ namespace AiliNative
             {
                 _web.Dock = DockStyle.Fill;
                 _web.Margin = Padding.Empty;
-                _web.DefaultBackgroundColor = BackColor;
+                _web.DefaultBackgroundColor = Color.Transparent;
                 _web.TabStop = true;
                 Controls.Add(_web);
                 _log.Write("tray flyout init begin webHandleCreated=" + _web.IsHandleCreated.ToString() + " formHandleCreated=" + IsHandleCreated.ToString());
@@ -97,6 +206,7 @@ namespace AiliNative
             catch (Exception ex)
             {
                 _log.Write("tray flyout init failed " + ex.GetType().Name + ": " + ex.Message);
+                _readySource.TrySetResult(false);
                 try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(delegate { Close(); })); } catch { }
             }
         }
@@ -128,7 +238,7 @@ namespace AiliNative
             string message;
             try { message = e.TryGetWebMessageAsString(); } catch { return; }
             _log.Write("tray flyout message=" + message);
-            if (message == "ready") { _ready = true; PushState(); return; }
+            if (message == "ready") { _ready = true; _readySource.TrySetResult(true); PushState(); return; }
             if (message == "dismiss") { Close(); return; }
             if (message == "open" || message == "restart" || message == "logs" || message == "engine" || message == "api" || message == "exit")
             {
@@ -156,7 +266,15 @@ namespace AiliNative
         {
             base.OnHandleCreated(e);
             ApplyRoundedRegion();
-            try { int pref = 2; NativeMethods.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
+            try
+            {
+                int pref = 2; // DWMWCP_ROUND: keep DWM chrome consistent with the native Region.
+                NativeMethods.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+                Color edge = BackColor;
+                int border = edge.R | (edge.G << 8) | (edge.B << 16); // COLORREF, same as the flyout surface.
+                NativeMethods.DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
+            }
+            catch { }
             if (!_initializationStarted)
             {
                 _initializationStarted = true;
@@ -176,7 +294,7 @@ namespace AiliNative
             {
                 if (Width < 8 || Height < 8) return;
                 float scale = DeviceDpi / 96f;
-                float radius = 15f * scale;
+                float radius = 16f * scale;
                 float d = radius * 2f;
                 using (GraphicsPath path = new GraphicsPath())
                 {
@@ -210,12 +328,28 @@ namespace AiliNative
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_activatedOnce && !_disposed && Visible && !IsDisposed) Close();
+            if (_activatedOnce && !_disposed && Visible && !IsDisposed) DismissAnimated();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_disposed && ReuseOnClose)
+            {
+                e.Cancel = true;
+                DismissAnimated();
+                return;
+            }
+            if (_motionTimer != null) { try { _motionTimer.Stop(); } catch { } }
+            if (_outsideTimer != null) { try { _outsideTimer.Stop(); } catch { } }
+            base.OnFormClosing(e);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             _disposed = true;
+            _readySource.TrySetResult(false);
+            if (_motionTimer != null) { try { _motionTimer.Stop(); _motionTimer.Dispose(); } catch { } _motionTimer = null; }
+            if (_outsideTimer != null) { try { _outsideTimer.Stop(); _outsideTimer.Dispose(); } catch { } _outsideTimer = null; }
             try { _web.Dispose(); } catch { }
             base.OnFormClosed(e);
         }

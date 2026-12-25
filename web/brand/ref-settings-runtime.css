@@ -220,3 +220,14 @@ html[data-theme="dark"] .rtui-page .rtui-select select { box-shadow: 0 1px 2px r
 .rtui-page .rtui-row-icon { background: linear-gradient(145deg, color-mix(in srgb, var(--rt-accent) 12%, var(--rt-input)), var(--rt-input)); color: var(--rt-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rt-accent) 14%, transparent); }
 .rtui-page .rtui-row.is-active .rtui-row-icon { background: var(--rt-accent); color: #fff; box-shadow: 0 3px 8px color-mix(in srgb, var(--rt-accent) 27%, transparent); }
 @media(prefers-reduced-motion:reduce){.rtui-page .rtui-row{transition:none}.rtui-page .rtui-row:hover{transform:none}}
+
+/* Dark switches: low-glare neutral tracks and a calm blue active state instead of bright gray/white vs electric blue. */
+html[data-theme="dark"] .rtui-page { --rt-switch-off:#343c4b; --rt-switch-off-hover:#3d4759; --rt-switch-on:#4169c9; --rt-switch-on-hover:#4a73d4; --rt-switch-thumb:#c7d1df; --rt-switch-thumb-on:#e8efff; }
+html[data-theme="dark"] .rtui-page .rtui-switch { background:var(--rt-switch-off); box-shadow:inset 0 0 0 1px rgba(189,205,230,.08), inset 0 1px 2px rgba(0,0,0,.22); transition:background-color .18s ease, box-shadow .18s ease; }
+html[data-theme="dark"] .rtui-page .rtui-switch:hover { background:var(--rt-switch-off-hover); }
+html[data-theme="dark"] .rtui-page .rtui-switch > span { background:var(--rt-switch-thumb); box-shadow:0 1px 2px rgba(0,0,0,.34), inset 0 1px 0 rgba(255,255,255,.16); }
+html[data-theme="dark"] .rtui-page .rtui-switch.is-on { background:var(--rt-switch-on); box-shadow:inset 0 0 0 1px rgba(170,199,255,.16), inset 0 1px 2px rgba(10,26,70,.20); }
+html[data-theme="dark"] .rtui-page .rtui-switch.is-on:hover { background:var(--rt-switch-on-hover); }
+html[data-theme="dark"] .rtui-page .rtui-switch.is-on > span { background:var(--rt-switch-thumb-on); box-shadow:0 1px 3px rgba(7,19,52,.36), inset 0 1px 0 rgba(255,255,255,.34); }
+html[data-theme="dark"] .rtui-page .rtui-switch:focus-visible { outline:2px solid #78a2ef; outline-offset:2px; }
+html[data-theme="dark"] .rtui-page .rtui-switch:disabled { opacity:.45; }

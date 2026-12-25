@@ -20,7 +20,7 @@
   /* The model inspector is the right-hand sidebar on Library, not a modal substitute. */
   let infoOverlayKey = null, searchTimer = 0;
   function cancelSearchTimer() { if (searchTimer) { clearTimeout(searchTimer); searchTimer = 0; } }
-  const infoOpen = () => state.ui.libInfoOpen !== false;
+  const infoOpen = () => AS.shell && typeof AS.shell.isRightDockOpen === 'function' ? AS.shell.isRightDockOpen() : state.ui.libInfoOpen !== false;
   const infoOverlayMq = window.matchMedia('(max-width:1000px)');
   const infoFocusable = aside => [...aside.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length && !el.closest('[inert]'));
   function detachInfoOverlay() { if (infoOverlayKey) { document.removeEventListener('keydown', infoOverlayKey, true); infoOverlayKey = null; } }
@@ -45,20 +45,14 @@
     b.setAttribute('aria-expanded', String(open)); b.title = open ? '收起右侧栏' : '展开右侧栏'; b.setAttribute('aria-label', b.title);
   }
   function toggleInfoAside() {
-    const open = infoOpen(), setup = !open, trigger = $('#libInfoToggle'), aside = $('#libInfoAside');
+    const open = infoOpen(), nextOpen = !open, trigger = $('#libInfoToggle'), aside = $('#libInfoAside');
     const hadFocus = !!(aside && aside.contains(document.activeElement)), triggerHadFocus = document.activeElement === trigger;
-    state.ui.libInfoOpen = !open; AS.save();
-    // Keep the inspector and toolbar trigger mounted so both can animate between states.
-    if (aside) {
-      aside.classList.toggle('is-collapsed', open);
-      aside.inert = open;
-      if (open) aside.setAttribute('aria-hidden', 'true'); else aside.removeAttribute('aria-hidden');
-    }
-    syncInfoToggle(!open); wireInfoOverlay(!open && !!aside);
+    if (AS.shell && typeof AS.shell.setRightDockOpen === 'function') AS.shell.setRightDockOpen(nextOpen);
+    syncInfoToggle(nextOpen); wireInfoOverlay(nextOpen && !!aside);
     if (AS.shell && AS.shell.placeRightDockToggle) AS.shell.placeRightDockToggle();
     const next = $('#libInfoToggle');
-    if (setup) {
-      if (infoOverlayMq.matches) { const inside = $('#libInfoDismiss') || infoFocusable($('#libInfoAside'))[0]; if (inside) inside.focus({ preventScroll: true }); else if (next) next.focus({ preventScroll: true }); }
+    if (nextOpen) {
+      if (infoOverlayMq.matches) { const inside = ($('#libInfoDismiss')) || infoFocusable($('#libInfoAside'))[0]; if (inside) inside.focus({ preventScroll: true }); else if (next) next.focus({ preventScroll: true }); }
       else if (next) next.focus({ preventScroll: true });
     } else if ((hadFocus || triggerHadFocus) && next) { try { next.focus({ preventScroll: true }); } catch (_) {} }
   }
@@ -175,6 +169,9 @@
       ? '当前筛选显示 ' + shown.length + ' 个；全库有 ' + lib.models.length + ' 个本地模型，共占用 ' + AS.bytes(total) + ' 磁盘空间。'
       : '您有 ' + lib.models.length + ' 个本地模型，共占用 ' + AS.bytes(total) + ' 磁盘空间。');
     const pathTitle = path ? ('点击复制模型目录' + (lib.scanned_at ? '\n上次扫描：' + lib.scanned_at : '')) : '未提供模型目录';
+    const shellDock = !!(AS.shell && typeof AS.shell.setRightDockContent === 'function');
+    const inlineAside = shellDock ? '' : infoAsideHTML(inspected, openInfo);
+    if (shellDock) AS.shell.setRightDockContent('library', infoAsideHTML(inspected, true));
     main.innerHTML = '<div class="ref-lib' + (openInfo ? '' : ' is-info-collapsed') + '">' +
       '<section class="lib-main rl-main"><header class="rl-head"><h1 class="rl-title">My Models</h1><div class="rl-head-tools">' +
         '<div class="rl-search">' + icon('search') + '<input id="libSearchInput" type="text" placeholder="筛选模型... (Ctrl + F)" value="' + esc(rawQuery) + '" aria-label="筛选模型" autocomplete="off" spellcheck="false">' +
@@ -184,7 +181,7 @@
       '</div></header><div class="rl-body">' + body + '</div>' +
       '<footer class="rl-foot"><span class="rl-foot-count">' + footCount + '</span><span class="rl-grow"></span>' +
         '<button type="button" class="rl-path" id="libPathBtn" title="' + esc(pathTitle) + '"' + (path ? '' : ' disabled') + '>' + icon('folder', 'sm') + '<span>' + esc(path || '未提供模型目录') + '</span></button>' +
-      '</footer></section>' + infoAsideHTML(inspected, openInfo) + '</div>';
+      '</footer></section>' + inlineAside + '</div>';
 
     const re = () => AS.renderLibrary();
     wireInfoOverlay(openInfo);

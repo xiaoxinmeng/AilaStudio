@@ -1,0 +1,97 @@
+/* One persistent right dock for Chat / Server / Library. Width belongs to the shell,
+   never to a page-local aside. Switching owners animates only the pane contents, just like left. */
+:root { --right-dock-w: 280px; }
+@media (max-width:1100px) { :root { --right-dock-w: 260px; } }
+@media (max-width:900px) { :root { --right-dock-w: 250px; } }
+
+body[data-view="chat"] .workspace,
+body[data-view="server"] .workspace,
+body[data-view="library"] .workspace {
+  grid-template-columns: var(--shell-w) minmax(0,1fr) var(--right-dock-w) !important;
+}
+body.sidebar-hidden[data-view="chat"] .workspace,
+body.sidebar-hidden[data-view="server"] .workspace,
+body.sidebar-hidden[data-view="library"] .workspace {
+  grid-template-columns: 0 minmax(0,1fr) var(--right-dock-w) !important;
+}
+body[data-view="chat"] .workspace.right-dock-collapsed,
+body[data-view="server"] .workspace.right-dock-collapsed,
+body[data-view="library"] .workspace.right-dock-collapsed {
+  grid-template-columns: var(--shell-w) minmax(0,1fr) 0px !important;
+}
+body.sidebar-hidden[data-view="chat"] .workspace.right-dock-collapsed,
+body.sidebar-hidden[data-view="server"] .workspace.right-dock-collapsed,
+body.sidebar-hidden[data-view="library"] .workspace.right-dock-collapsed {
+  grid-template-columns: 0 minmax(0,1fr) 0px !important;
+}
+body[data-view="discover"] .right-sidebar { display: none; }
+
+.right-sidebar {
+  min-width: 0; min-height: 0; width: 100%; height: 100%;
+  overflow: hidden; background: var(--surface-dock, var(--panel));
+  border-left: 1px solid var(--border);
+  opacity: 1; transform: none; pointer-events: auto;
+  transition: opacity var(--motion-slow) var(--ease-out), transform var(--motion-slow) var(--ease-out), border-color var(--motion-slow) var(--ease-out);
+}
+.workspace.right-dock-collapsed .right-sidebar {
+  opacity: 0; transform: translateX(10px); pointer-events: none;
+  border-left-width: 0; border-left-color: transparent;
+}
+.right-sidebar-pane {
+  position: relative; display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden;
+}
+.right-sidebar-pane.is-switching { animation: ui-right-dock-switch var(--motion-slow) var(--ease-out) both; }
+@keyframes ui-right-dock-switch { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
+
+/* Legacy page bodies retain their markup/IDs but no longer own dock geometry. */
+.right-sidebar-pane > .ref-params-panel {
+  width: 100% !important; max-width: none !important; flex: 1 1 auto !important;
+  min-height: 0; height: 100%; border-left: 0 !important; background: transparent !important;
+}
+.right-sidebar #devAside {
+  display: block; width: 100% !important; max-width: none !important; min-width: 0;
+  height: 100%; min-height: 0; border-left: 0 !important; background: transparent !important;
+  opacity: 1 !important; transform: none !important; pointer-events: auto !important;
+}
+.right-sidebar #devAside.dev-aside-model { display: flex; padding-bottom: 0; }
+.right-sidebar #devAside.dev-aside-model > .mi-surface { width: 100% !important; flex: 1 1 auto; min-width: 0; }
+.right-sidebar #libInfoAside {
+  display: block; width: 100% !important; max-width: none !important; flex: 1 1 auto !important;
+  min-height: 0; height: 100%; border-left: 0 !important; background: transparent !important;
+  opacity: 1 !important; transform: none !important; pointer-events: auto !important;
+}
+.right-sidebar #libInfoAside > .li-surface { width: 100% !important; min-width: 0; height: 100%; }
+
+/* Old page-local right columns must not reserve a second empty track. */
+body[data-view="server"] .dev-view,
+body[data-view="server"] .dev-view.is-aside-collapsed {
+  grid-template-columns: minmax(0,1fr) !important;
+  grid-template-areas: "top" "main";
+}
+body[data-view="chat"] .chat-view.params-open { gap: 0; }
+
+@media (max-width:860px) {
+  :root { --right-dock-w: 250px; }
+  body[data-view="chat"] .workspace,
+  body[data-view="server"] .workspace,
+  body[data-view="library"] .workspace,
+  body[data-view="chat"] .workspace.right-dock-collapsed,
+  body[data-view="server"] .workspace.right-dock-collapsed,
+  body[data-view="library"] .workspace.right-dock-collapsed {
+    grid-template-columns: var(--shell-w) minmax(0,1fr) 0px !important;
+  }
+  body.sidebar-hidden[data-view="chat"] .workspace,
+  body.sidebar-hidden[data-view="server"] .workspace,
+  body.sidebar-hidden[data-view="library"] .workspace,
+  body.sidebar-hidden[data-view="chat"] .workspace.right-dock-collapsed,
+  body.sidebar-hidden[data-view="server"] .workspace.right-dock-collapsed,
+  body.sidebar-hidden[data-view="library"] .workspace.right-dock-collapsed {
+    grid-template-columns: 0 minmax(0,1fr) 0px !important;
+  }
+  .right-sidebar {
+    position: fixed; right: 0; top: 72px; bottom: 0; width: var(--right-dock-w); height: auto; z-index: 35;
+    box-shadow: -8px 0 24px rgba(0,0,0,.10);
+  }
+  .workspace.right-dock-collapsed .right-sidebar { transform: translateX(100%); opacity: 0; }
+}

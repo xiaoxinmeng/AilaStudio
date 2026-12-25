@@ -260,14 +260,15 @@
         $('#refChatMore').onclick = function (e) { openChatMoreMenu(e.currentTarget); };
       }
       const oldPanel = $('#chatParams'); if (oldPanel) oldPanel.remove();
-      let panel = null;
-      if (state.ui.paramsOpen) {
-        panel = document.createElement('aside');
-        panel.id = 'modelParamsPanel'; panel.className = 'ref-params-panel'; panel.setAttribute('aria-label', '模型参数');
-        view.appendChild(panel);
-        try { if (window.AilaRefParams && typeof window.AilaRefParams.mount === 'function') window.AilaRefParams.mount(); } catch (e) { console.error('AilaRefParams.mount failed', e); }
-      }
-      renderNewPane(view, col, panel);
+      let panel = document.createElement('aside');
+      panel.id = 'modelParamsPanel'; panel.className = 'ref-params-panel'; panel.setAttribute('aria-label', '模型参数');
+      const shellDock = !!(AS.shell && typeof AS.shell.setRightDockContent === 'function');
+      if (shellDock) {
+        // The shell owns one persistent right dock. Chat supplies only its pane content.
+        AS.shell.setRightDockContent('chat', panel);
+      } else view.appendChild(panel);
+      try { if (window.AilaRefParams && typeof window.AilaRefParams.mount === 'function') window.AilaRefParams.mount(); } catch (e) { console.error('AilaRefParams.mount failed', e); }
+      renderNewPane(view, col, shellDock ? null : panel);
       decorateComposer();
       decorateMessages();
     }

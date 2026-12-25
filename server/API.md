@@ -5,7 +5,7 @@
 ## 身份、设置与生命周期
 
 - `GET /api/health`、`GET /api/version` → 名称 `Aila Studio`、版本 `0.3.2` 与运行信息。
-- `GET /api/engine/status`、`GET /api/system`、`GET /api/server/logs?after=N` → 上游/资源/日志；外接进程只读查询，不接管、终止或伪造加载。`POST /api/engine/start|stop|wait` 仅在受管模式可用，否则 409。
+- `GET /api/engine/status`、`GET /api/system`、`GET /api/server/logs?after=N` → 上游/资源/日志；外接进程只读查询，不接管、终止或伪造加载。`POST /api/engine/start|stop|wait` 仅在受管模式可用，否则 409。受管快照带单调 `revision`，实例带 `generation`、`state`、`stop_kind` 与 `progress`（`measured` / `stages` / `unknown`；未知不伪造百分比）。`stop` 先把目标原子标为 `stopping` 并返回 202/新 revision，再在后台确认自有进程树退出及端口关闭；同一代次重复 stop 幂等。`wait` 到观察时限返回 504 但不改写仍在加载的实例。`stopping` 中或仍有资源的失败实例拒绝 start（409 `engine_stopping` / `engine_cleanup_required`）。
 - `GET /api/settings`、`PUT /api/settings` → 模型与采样默认值及本机偏好；无效值 400。
 - `POST /api/server/toggle`，`{enabled:boolean}` → 禁用后 `/v1/` 与对话端点返回 503，重新开启恢复。
 - `POST /api/shutdown` → 请求关闭自有后端。

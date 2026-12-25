@@ -28,6 +28,8 @@
   };
   AS.toggleSidebar = function () { state.ui.sidebarHidden = !state.ui.sidebarHidden; document.body.classList.toggle('sidebar-hidden', !!state.ui.sidebarHidden); AS.save(); };
   AS.setRightSidebar = function (open, opts) {
+    // The shell owns one persistent right dock across Chat / Server / Library.
+    if (AS.shell && typeof AS.shell.setRightDockOpen === 'function') return AS.shell.setRightDockOpen(open);
     if (state.view !== 'chat') { if (!open && state.ui.paramsOpen) { state.ui.paramsOpen = false; AS.saveNow(); } return false; }
     open = !!open;
     if (!!state.ui.paramsOpen === open) return open;
@@ -35,12 +37,11 @@
     const focusedInside = !!(panel && panel.contains(document.activeElement));
     const triggerHadFocus = document.activeElement === trigger;
     state.ui.paramsOpen = open; AS.saveNow();
-    // Same immediate toggle contract as the left sidebar: update state, repaint at once.
     AS.renderChat();
     if (!open && (focusedInside || triggerHadFocus) && trigger && trigger.isConnected) { try { trigger.focus({ preventScroll: true }); } catch (_) {} }
     return open;
   };
-  AS.toggleRightSidebar = function () { return AS.setRightSidebar(!state.ui.paramsOpen); };
+  AS.toggleRightSidebar = function () { return AS.setRightSidebar(AS.shell && AS.shell.isRightDockOpen ? !AS.shell.isRightDockOpen() : !state.ui.paramsOpen); };
 
   /* ---------- sidebar ---------- */
   AS.focusSidebarSearch = function () { const i = $('#sideSearch'); if (i) { i.focus(); i.select(); } };

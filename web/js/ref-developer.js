@@ -54,10 +54,11 @@
     return state.ui[k] === undefined ? fallback : state.ui[k];
   }
   /* Right-hand Developer sidebar: one preference shared by local server and docs. */
-  function asideHidden() { return !!uiPref('AsideHidden', false); }
-  function decorateAside(markup) {
+  function asideHidden() { return AS.shell && typeof AS.shell.isRightDockOpen === 'function' ? !AS.shell.isRightDockOpen() : !!uiPref('AsideHidden', false); }
+  function decorateAside(markup, forceOpen) {
     dev.asideEnter = false;
-    const hidden = asideHidden();
+    // In the shared right dock the outer shell owns open/closed/inert state.
+    const hidden = forceOpen === true ? false : asideHidden();
     return markup.replace('<aside class="dev-aside', '<aside id="devAside"' + (hidden ? ' inert aria-hidden="true"' : '') + ' class="dev-aside' + (hidden ? ' is-collapsed' : ''));
   }
   function watchAsideEntry() {
@@ -70,23 +71,14 @@
   }
   function noteDevAction() {}
   function toggleAside() {
-    const open = !asideHidden(), setup = !open, trigger = $('#devAsideToggle'), aside = $('#devAside');
+    const openNow = !asideHidden(), nextOpen = !openNow, trigger = $('#devAsideToggle'), aside = $('#devAside');
     const hadFocus = !!(aside && aside.contains(document.activeElement)), triggerHadFocus = document.activeElement === trigger;
-    setUiPref('AsideHidden', open);
-    // Keep the existing dock mounted so its width/opacity can ease between states.
-    const view = $('.dev-view'), body = $('.dev-body');
-    if (view) view.classList.toggle('is-aside-collapsed', open);
-    if (body) body.classList.toggle('is-aside-collapsed', open);
-    if (aside) {
-      aside.classList.toggle('is-collapsed', open);
-      aside.inert = open;
-      if (open) aside.setAttribute('aria-hidden', 'true'); else aside.removeAttribute('aria-hidden');
-    }
-    syncAsideToggle(!open); watchAsideEntry();
+    if (AS.shell && typeof AS.shell.setRightDockOpen === 'function') AS.shell.setRightDockOpen(nextOpen);
+    syncAsideToggle(nextOpen); watchAsideEntry();
     if (AS.shell && AS.shell.placeRightDockToggle) AS.shell.placeRightDockToggle();
     const next = $('#devAsideToggle');
-    if (setup) {
-      if (devOverlayMq.matches) { const inside = devFocusable($('#devAside'))[0]; if (inside) inside.focus({ preventScroll: true }); else if (next) next.focus({ preventScroll: true }); }
+    if (nextOpen) {
+      if (devOverlayMq.matches) { const inside = $('#devAside') ? devFocusable($('#devAside'))[0] : null; if (inside) inside.focus({ preventScroll: true }); else if (next) next.focus({ preventScroll: true }); }
       else if (next) next.focus({ preventScroll: true });
     } else if ((hadFocus || triggerHadFocus) && next) { try { next.focus({ preventScroll: true }); } catch (_) {} }
   }
@@ -862,7 +854,7 @@
     $$('[data-dev-model-select]', root).forEach(btn => btn.onclick = () => { noteDevAction(); dev.selectedModel = btn.dataset.devModelSelect; AS.renderServer(); });
     $$('[data-dev-unload]', root).forEach(b => b.onclick = e => { e.stopPropagation(); if (b.disabled) return; noteDevAction(); stopModel(b.dataset.devUnload); });
     $$('[data-dev-copy-model]', root).forEach(b => b.onclick = e => { e.stopPropagation(); noteDevAction(); AS.copy(b.dataset.devCopyModel, '已复制模型标识符'); });
-    $$('[data-dev-model-action]', root).forEach(b => b.onclick = () => { noteDevAction(); modelAction(b.dataset.devModelAction); });    const aside = root.querySelector('#devAside.dev-aside-model'); const selectedRow = loadedRows().find(r => r.id === dev.selectedModel);
+    $$('[data-dev-model-action]', root).forEach(b => b.onclick = () => { noteDevAction(); modelAction(b.dataset.devModelAction); });    const aside = document.querySelector('#devAside.dev-aside-model'); const selectedRow = loadedRows().find(r => r.id === dev.selectedModel);
     if (aside && selectedRow && AS.modelPanel) AS.modelPanel.bind(aside, {
       scope: 'dev', model: inspectedModel(selectedRow), before: noteDevAction, rerender: () => AS.renderServer(),
       onAction: (act, model) => {
@@ -902,9 +894,11 @@
     // runtime model with local metadata, and fall back to the first loaded row.
     if (!dev.selectedModel && loadedNow.length) { const pick = loadedNow.find(r => { const l = libFor(r.id); return l && l.type !== 'Drafter'; }) || loadedNow[0]; dev.selectedModel = pick.id; }
     const lb = $('#devLogsBody'); if (lb) dev.logScroll = lb.scrollTop;
-    main.innerHTML = '<div class="dev-view' + (asideHidden() ? ' is-aside-collapsed' : '') + '">' + topbarHTML() +
-      '<div class="dev-body' + (asideHidden() ? ' is-aside-collapsed' : '') + '"><section class="dev-main">' + loadedSection() + endpointsCard() + logsSection() + '</section>' +
-      decorateAside(dev.selectedModel ? modelAside() : localAside()) + '</div></div>';
+    const asideMarkup = dev.selectedModel ? modelAside() : localAside();
+    let inlineAside = '';
+    if (AS.shell && typeof AS.shell.setRightDockContent === 'function') AS.shell.setRightDockContent('server', decorateAside(asideMarkup, true));
+    else inlineAside = decorateAside(asideMarkup);
+    main.innerHTML = '<div class="dev-view">'+ topbarHTML() + '<div class="dev-body"><section class="dev-main">' + loadedSection() + endpointsCard() + logsSection() + '</section>' + inlineAside + '</div></div>';
     bindCommon(main); bindLocal(main); paintDevLogs(); watchAsideEntry();
     const nb = $('#devLogsBody'); if (nb && dev.logScroll != null) nb.scrollTop = dev.logScroll;
   }
@@ -944,11 +938,14 @@
   }
   function renderDoc(main, id) {
     const d = DOCS[id];
-    main.innerHTML = '<div class="dev-view' + (asideHidden() ? ' is-aside-collapsed' : '') + '">' + topbarHTML() + '<div class="dev-body' + (asideHidden() ? ' is-aside-collapsed' : '') + '"><section class="dev-main dev-doc">' + docHTML(d) + '</section>' + decorateAside(docAside(d, id)) + '</div></div>';
+    let inlineAside = '';
+    if (AS.shell && typeof AS.shell.setRightDockContent === 'function') AS.shell.setRightDockContent('server', decorateAside(docAside(d, id), true));
+    else inlineAside = decorateAside(docAside(d, id));
+    main.innerHTML = '<div class="dev-view">' + topbarHTML() + '<div class="dev-body"><section class="dev-main dev-doc">' + docHTML(d) + '</section>' + inlineAside + '</div></div>';
     bindCommon(main);
     const cp = $('#devCopyDocPath', main); if (cp) cp.onclick = () => AS.copy(d.path || origin(), '已复制');
     const ce = $('#devCopyDocExample', main); if (ce) ce.onclick = () => AS.copy(d.example ? d.example() : '', '已复制请求示例');
-    $$('[data-dev-related]', main).forEach(b => b.onclick = () => goPage(b.dataset.devRelated));
+    $('#rightSidebar [data-dev-related]').forEach(b => b.onclick = () => goPage(b.dataset.devRelated));
     paintDevLogs(); watchAsideEntry();
   }
 

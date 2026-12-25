@@ -22,3 +22,19 @@
 /* Toolbar capsule: only a measured/stage value may show; unknown is hidden, never a sweeping fake bar. */
 #modelPicker .picker-progress[hidden] { display: none !important; }
 #modelPicker .picker-progress > i { transition: none !important; animation: none !important; transform: none !important; }
+
+/* Capsule hover must never change its containing block or geometry. A CSS filter on
+   the button creates a new containing block for the absolute progress track. Keep
+   it positioned and filter-free in every state; background/border colour feedback
+   still comes from the shell rules. */
+#modelPicker,
+#modelPicker:hover,
+#modelPicker:focus-visible,
+#modelPicker:active {
+  position: relative !important;
+  transform: none !important;
+  translate: none !important;
+  scale: none !important;
+  filter: none !important;
+}
+#modelPicker .picker-progress { pointer-events: none; }

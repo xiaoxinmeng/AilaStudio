@@ -178,23 +178,70 @@
     syncSidebarToggle();
   }
 
-  /* ---------- right sidebar (Model Parameters dock), separate from left chat list ---------- */
-  function syncRightSidebarToggle() {
-    const btn = document.getElementById('rightSidebarToggle');
-    if (!btn) return;
-    const active = (document.body.dataset.view || 'chat') === 'chat' && !!state.ui.paramsOpen;
-    btn.setAttribute('aria-pressed', String(active));
-    btn.setAttribute('aria-label', active ? '收起侧栏' : '展开侧栏');
-    btn.title = (active ? '收起侧栏' : '展开侧栏') + ' (Ctrl+Shift+P)';
+  /* ---------- one persistent right dock shared by Chat / Server / Library ---------- */
+  let rightDockPainted = false, rightDockMotionTimer = 0;
+  function rightDockOpen() { return state.ui.rightDockOpen !== false; }
+  function syncRightDockFrame() {
+    const open = rightDockOpen();
+    const ws = document.querySelector('.workspace'), dock = document.getElementById('rightSidebar');
+    if (ws) ws.classList.toggle('right-dock-collapsed', !open);
+    if (dock) {
+      dock.inert = !open;
+      if (open) dock.removeAttribute('aria-hidden'); else dock.setAttribute('aria-hidden', 'true');
+      const pane = dock.querySelector('#rightSidebarPane');
+      if (pane && pane.dataset.owner) dock.dataset.owner = pane.dataset.owner;
+    }
+    // Compatibility mirrors for older modules/tests. The single source is rightDockOpen.
+    state.ui.paramsOpen = open; state.ui.libInfoOpen = open; state.ui.devAsideHidden = !open;
+    [['rightSidebarToggle', true], ['devAsideToggle', false], ['libInfoToggle', false]].forEach(function (pair) {
+      const btn = document.getElementById(pair[0]); if (!btn) return;
+      if (pair[1]) btn.setAttribute('aria-pressed', String(open)); else btn.setAttribute('aria-expanded', String(open));
+      btn.setAttribute('aria-label', open ? '收起右侧栏' : '展开右侧栏');
+      btn.title = open ? '收起右侧栏' : '展开右侧栏';
+    });
   }
+  function setRightDockOpen(open) {
+    open = !!open;
+    const changed = rightDockOpen() !== open;
+    state.ui.rightDockOpen = open;
+    if (changed) { try { AS.saveNow(); } catch (_) {} }
+    syncRightDockFrame();
+    return open;
+  }
+  function setRightDockContent(owner, content, opts) {
+    const pane = document.getElementById('rightSidebarPane'); if (!pane) return null;
+    const nextOwner = String(owner || '');
+    const changed = pane.dataset.owner !== nextOwner;
+    if (changed) {
+      pane.classList.remove('is-switching');
+      pane.dataset.owner = nextOwner;
+      const dock = document.getElementById('rightSidebar'); if (dock) dock.dataset.owner = nextOwner;
+    }
+    if (typeof content === 'string') pane.innerHTML = content;
+    else if (content && content.nodeType === 1) pane.replaceChildren(content);
+    else pane.replaceChildren();
+    if (changed && rightDockPainted && rightDockOpen()) {
+      void pane.offsetWidth;
+      pane.classList.add('is-switching');
+      clearTimeout(rightDockMotionTimer);
+      rightDockMotionTimer = setTimeout(function () { pane.classList.remove('is-switching'); }, 300);
+    }
+    rightDockPainted = true;
+    syncRightDockFrame();
+    return pane;
+  }
+  // Replaces the older chat-only implementation in app.js. All right-hand toggles use this one state.
+  AS.setRightSidebar = function (open) { return setRightDockOpen(open); };
+  AS.toggleRightSidebar = function () { return setRightDockOpen(!rightDockOpen()); };
+  function syncRightSidebarToggle() { syncRightDockFrame(); }
   function bindRightSidebarToggle() {
+    if (!rightDockPainted && typeof state.ui.rightDockOpen !== 'boolean') state.ui.rightDockOpen = state.ui.paramsOpen !== false;
     const btn = document.getElementById('rightSidebarToggle');
-    if (!btn) return;
-    btn.innerHTML = icon('sidebar');
-    btn.onclick = function () { if (typeof AS.toggleRightSidebar === 'function') AS.toggleRightSidebar(); syncRightSidebarToggle(); };
-    const main = document.getElementById('main');
-    if (main) new MutationObserver(syncRightSidebarToggle).observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-    syncRightSidebarToggle();
+    if (btn) {
+      btn.innerHTML = icon('sidebar');
+      btn.onclick = function () { AS.toggleRightSidebar(); syncRightDockFrame(); };
+    }
+    syncRightDockFrame();
   }
 
   /* ---------- update pill ---------- */
@@ -460,6 +507,10 @@
     syncToolbar,
     syncSidebarToggle,
     syncRightSidebarToggle,
-    placeRightDockToggle
+    placeRightDockToggle,
+    isRightDockOpen: rightDockOpen,
+    setRightDockOpen,
+    setRightDockContent,
+    syncRightDockFrame
   };
 })();

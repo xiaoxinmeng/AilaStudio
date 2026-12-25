@@ -16,7 +16,7 @@ namespace AiliNative
     internal sealed class TrayFlyoutForm : Form
     {
         public const int LogicalWidth = 308;
-        public const int LogicalHeight = 448;
+        public const int LogicalHeight = 320;
         private readonly WebView2 _web = new WebView2();
         private readonly CoreWebView2Environment _environment;
         private readonly string _menuPath;
@@ -42,7 +42,7 @@ namespace AiliNative
             AutoScaleMode = AutoScaleMode.None;
             Padding = Padding.Empty;
             Margin = Padding.Empty;
-            BackColor = PrefersDark() ? Color.FromArgb(16, 23, 42) : Color.FromArgb(247, 249, 255);
+            BackColor = PrefersDark() ? Color.FromArgb(27, 27, 29) : Color.FromArgb(255, 255, 255);
             Text = "Aila Studio";
             Size = new Size(LogicalWidth, LogicalHeight);
         }

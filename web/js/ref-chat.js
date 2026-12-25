@@ -980,7 +980,7 @@
             const target = readyShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
             b.onclick = async function (e) {
               e.stopPropagation(); if (b.disabled || !target) return; b.disabled = true;
-              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('正在卸载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
+              try { await AS.modelRuntime.stopModel(target.id); AS.toast('正在卸载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
               catch (err) { AS.toast('卸载失败：' + ((err && err.message) || err), 'error'); b.disabled = false; await AS.refreshEngine(true); }
             };
           });
@@ -989,7 +989,7 @@
             const target = loadingShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
             b.onclick = async function (e) {
               e.stopPropagation(); if (b.disabled || !target) return; b.disabled = true;
-              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('正在取消加载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
+              try { await AS.modelRuntime.stopModel(target.id); AS.toast('正在取消加载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
               catch (err) { AS.toast('取消失败：' + ((err && err.message) || err), 'error'); await AS.refreshEngine(true); paintQuickModels(); }
             };
           });
@@ -1078,7 +1078,7 @@
       if (typeof AS.guardModelLoad === 'function' && !AS.guardModelLoad(libModel)) return false;
       rememberSelectedModel(id); loadingRequests.add(id); if (AS.updateComposer) AS.updateComposer();
       try {
-        await AS.api('/api/engine/start', { method: 'POST', body: { wait: false, model_id: id } });
+        await AS.modelRuntime.startModel(id);
         await AS.refreshEngine(true);
         return true;
       } catch (err) {
@@ -1429,7 +1429,7 @@
           await AS.api('/api/settings', { method: 'PUT', body: saveBody });
           loadBtn.textContent = '正在加载模型…';
           // Loading another model creates another independent instance. Existing models stay resident until ejected individually.
-          await AS.api('/api/engine/start', { method: 'POST', body: { wait: false, model_id: modelId } });
+          await AS.modelRuntime.startModel(modelId);
           rememberSelectedModel(modelId); if (AS.updateComposer) AS.updateComposer();
           AS.closeModal(); AS.toast('已请求加载 ' + (name || modelId) + '，已加载的其他模型会继续保持。', 'ok', 3200); AS.refreshEngine(true); AS.refreshLogs();
         } catch (e) {
@@ -1441,7 +1441,7 @@
       if (unload) unload.onclick = async function () {
         if (!await AS.confirm('卸载模型', '将停止由 Aila Studio 启动的引擎进程并释放显存。', '卸载')) return;
         unload.disabled = true;
-        try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: modelId } }); AS.toast('已卸载 ' + (name || modelId), 'ok'); AS.closeModal(); await AS.refreshEngine(true); AS.refreshLogs(); }
+        try { await AS.modelRuntime.stopModel(modelId); AS.toast('正在卸载 ' + (name || modelId) + '…', 'info'); AS.closeModal(); await AS.refreshEngine(true); AS.refreshLogs(); }
         catch (e) { AS.toast('卸载失败：' + e.message, 'error'); unload.disabled = false; }
       };
       if (NS._loadKeyHandler) document.removeEventListener('keydown', NS._loadKeyHandler);

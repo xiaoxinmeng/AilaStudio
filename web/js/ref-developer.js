@@ -805,8 +805,7 @@
     if (state.view === 'server') AS.renderServer();
     let success = false;
     try {
-      const result = await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: id } });
-      if (result && result.ok === false && result.state !== 'stopping') throw new Error(result.message || '停止请求未被接受');
+      await AS.modelRuntime.stopModel(id);
       success = true;
       AS.toast(row.loading ? '正在取消加载 ' + id + '…' : row.error ? '正在清理失败实例 ' + id + '…' : '正在卸载 ' + id + '…', 'info', 2600);
     } catch (e) {

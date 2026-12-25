@@ -103,5 +103,22 @@
     if (v.absent) return ['model.load'];
     return [];
   }
-  return { STAGE_LABELS:STAGE_LABELS, phaseOf:phaseOf, progressView:progressView, view:view, counts:counts, actionsFor:actionsFor, stageLabel:stageLabel };
+  // Shared command layer for every UI surface. These functions only send a command;
+  // they never mutate phase locally. The backend ACK + authoritative snapshot decide stopping/loading.
+  function commandTransport() {
+    var AS = root && root.AS;
+    if (!AS || typeof AS.api !== 'function') throw new Error('Aila API transport is unavailable');
+    return AS;
+  }
+  async function startModel(modelId) {
+    var id = String(modelId || '').trim(); if (!id) throw new Error('model_id is required');
+    return commandTransport().api('/api/engine/start', { method:'POST', body:{ wait:false, model_id:id } });
+  }
+  async function stopModel(modelId) {
+    var id = String(modelId || '').trim(); if (!id) throw new Error('model_id is required');
+    var result = await commandTransport().api('/api/engine/stop', { method:'POST', body:{ model_id:id } });
+    if (result && result.ok === false && result.state !== 'stopping') throw new Error(result.message || 'release command was not accepted');
+    return result;
+  }
+  return { STAGE_LABELS:STAGE_LABELS, phaseOf:phaseOf, progressView:progressView, view:view, counts:counts, actionsFor:actionsFor, stageLabel:stageLabel, startModel:startModel, stopModel:stopModel };
 });

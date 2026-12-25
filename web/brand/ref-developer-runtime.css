@@ -48,3 +48,14 @@
 html[data-theme="dark"] .dev-rt-feedback.bad { color: #ff9cac; }
 @media (prefers-reduced-motion: reduce) { .ref-set-apppage .dev-rt-row, .ref-set-apppage .dev-rt-switch.switch > span, .ref-set-apppage .dev-rt-switch.switch > span::before, .ref-set-apppage .dev-rt-select { transition-duration: .01ms; } }
 @media (max-width: 640px) { .ref-set-apppage .dev-rt-row { gap: 10px; padding: 13px 12px; } .dev-rt-title { font-size: 12.8px; } .dev-rt-desc { font-size: 11.1px; } .ref-set-apppage .dev-rt-select { width: 132px; padding-left: 9px; } }
+/* Match the polished runtime picker: soft control surface, clear focus ring and readable native options. */
+.ref-set-apppage .dev-rt-select { border-color: color-mix(in srgb, var(--rs-muted) 25%, var(--rs-border)); border-radius: 10px; background: linear-gradient(180deg, var(--rs-input), color-mix(in srgb, var(--rs-input) 88%, var(--rs-bg))); box-shadow: 0 1px 2px rgba(20,24,40,.055), inset 0 1px 0 rgba(255,255,255,.48); font-weight: 550; transition: border-color .16s ease, box-shadow .16s ease, background .16s ease; }
+.ref-set-apppage .dev-rt-select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--rs-blue) 44%, var(--rs-border)); box-shadow: 0 2px 5px rgba(20,24,40,.07), inset 0 1px 0 rgba(255,255,255,.58); }
+.ref-set-apppage .dev-rt-select:focus-visible { border-color: var(--rs-blue); outline: 3px solid color-mix(in srgb, var(--rs-blue) 18%, transparent); outline-offset: 1px; }
+.dev-rt-selectwrap > .icon { right: 11px; color: color-mix(in srgb, var(--rs-blue) 55%, var(--rs-muted)); transition: color .16s ease, transform .16s ease; }
+.dev-rt-selectwrap:hover > .icon { color: var(--rs-blue); }
+.ref-set-apppage .dev-rt-select option { background-color: #fff; color: #182235; font-weight: 500; }
+.ref-set-apppage .dev-rt-select option:checked { background-color: #e8f1ff; color: #0b4fc4; font-weight: 650; }
+html[data-theme="dark"] .ref-set-apppage .dev-rt-select { box-shadow: 0 1px 2px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); }
+html[data-theme="dark"] .ref-set-apppage .dev-rt-select option { background-color: #202631; color: #eef3ff; }
+html[data-theme="dark"] .ref-set-apppage .dev-rt-select option:checked { background-color: #253b60; color: #b8d4ff; }

@@ -104,7 +104,7 @@
     const engine = AS.engine || {};
     const engineReady = !!engine.ready;
     const upstream = engineReady && !engine.managed ? (engine.modelId || (engine.models && engine.models[0] && engine.models[0].id) || '') : '';
-    const isLoaded = m => !!(AS.modelPanel && AS.modelPanel.isLoaded(m));
+    const runtimeView = m => AS.modelRuntime.view(m.id, AS.engine);
 
     const nav = CATS.map(cat => {
       const on = filter === cat.id;
@@ -120,18 +120,24 @@
 
     const cards = shown.map(m => {
       const selected = state.ui.libSelected === m.id;
-      const loaded = isLoaded(m);
+      const rv = runtimeView(m);
+      const loaded = rv.ready;
       const flag = loaded
         ? '<span class="badge green">已加载</span>'
+        : rv.loading ? '<span class="badge outline">加载中</span>'
+        : rv.stopping ? '<span class="badge outline">' + (rv.stopKind === 'cancel' ? '正在取消' : '正在卸载') + '</span>'
+        : rv.error ? '<span class="badge outline">' + (rv.canCleanup ? '等待清理' : '加载失败') + '</span>'
         : m.configured ? '<span class="badge green">默认模型</span>' : (m.role ? '<span class="badge purple">' + esc(m.role) + '</span>' : '');
       const ctx = AS.modelPanel.contextLabel(m.context_max);
       const canLoad = m.type === 'LLM';
-      const useLabel = loaded ? '对话' : (canLoad ? '加载' : '不可用');
+      // Loading/stopping/error are read-only navigation here; lifecycle commands stay in Server/quick picker.
+      const useLabel = loaded ? '对话' : rv.loading ? '查看进度' : rv.stopping ? '查看状态' : rv.error ? '查看原因' : (canLoad ? '加载设置' : '不可用');
       const label = modelLabel(m);
       const useAria = esc(label) + ' ' + useLabel;
+      const useCls = loaded ? 'btn primary sm' : rv.absent ? 'btn sm' : 'btn outline sm';
       const useBtn = !canLoad
         ? '<button class="btn sm" disabled title="当前引擎仅加载语言模型，草稿等配套模型由父模型管理">使用</button>'
-        : '<button class="btn' + (loaded ? ' primary' : '') + ' sm" data-lib-act="use" data-id="' + esc(m.id) + '" aria-label="' + useAria + '">' + useLabel + '</button>';
+        : '<button class="' + useCls + '" data-lib-act="use" data-id="' + esc(m.id) + '" aria-label="' + useAria + '">' + useLabel + '</button>';
       return '<article class="rl-card' + (selected ? ' selected' : '') + (showFilenames && weightFile(m) ? ' show-filename' : '') + '" data-lib-card="' + esc(m.id) + '" tabindex="0"' + (selected ? ' aria-current="true"' : '') + ' aria-label="' + esc(label + ' · ' + typeLabel(m.type)) + '">' +
         '<div class="rl-card-top"><span class="rl-glyph">' + icon(glyphFor(m)) + '</span>' +
           '<div class="rl-card-id"><div class="rl-card-name" title="' + esc(label) + '">' + esc(label) + '</div>' +

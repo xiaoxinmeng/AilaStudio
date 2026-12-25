@@ -40,9 +40,13 @@
     if (m.type !== 'LLM') { AS.toast('该条目类型为“' + modelTypeLabel(m.type) + '”，受管引擎仅加载已配置的语言模型', 'info'); return; }
     const engine = AS.engine || {};
     const label = m.name || m.id || '此模型';
-    const loaded = !!(AS.modelPanel && typeof AS.modelPanel.isLoaded === 'function' && AS.modelPanel.isLoaded(m));
-    if (loaded) { if (AS.rememberConversationModel) AS.rememberConversationModel(m.id); else state.activeModel = m.id; state.view = 'chat'; AS.saveNow(); AS.showView('chat'); return; }
+    const rv = AS.modelRuntime.view(m.id, engine);
+    if (rv.ready) { if (AS.rememberConversationModel) AS.rememberConversationModel(m.id); else state.activeModel = m.id; state.view = 'chat'; AS.saveNow(); AS.showView('chat'); return; }
+    if (rv.loading) { AS.toast(label + ' 正在加载：' + rv.progress.label, 'info', 2600); if (AS.showView) AS.showView('server'); return; }
+    if (rv.stopping) { AS.toast(label + ' 正在' + (rv.stopKind === 'cancel' ? '取消' : '卸载') + '，不会再次发送停止命令', 'info', 2600); if (AS.showView) AS.showView('server'); return; }
+    if (rv.error) { AS.toast(label + ' 当前失败：' + (rv.errorReason || '请在服务页查看原因'), 'warn', 3600); if (AS.showView) AS.showView('server'); return; }
     if (engine.ready && engine.managed === false) { AS.toast('当前推理服务由外部上游引擎提供，未加载本地模型“' + label + '”；请改用受管引擎加载后再对话。', 'warn', 5000); return; }
+    if (!rv.absent) return;
     AS.openLoadModal(m);
   };
 

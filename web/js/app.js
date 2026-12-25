@@ -120,26 +120,26 @@
   function sameModels(a, b) {
     return a.length === b.length && a.every((m, i) => m.id === b[i].id && m.name === b[i].name && m.owned_by === b[i].owned_by && m.configured === b[i].configured);
   }
-  function instanceProgressOf(st) {
-    st = st || {}; const health = st.health || {}; const raw = st.progress != null ? st.progress : (st.loading_progress != null ? st.loading_progress : health.progress);
-    if (raw == null || raw === '') return null; const n = Number(raw); if (!isFinite(n) || n < 0) return null;
-    return Math.min(100, Math.round(n <= 1 ? n * 100 : n));
-  }
   function pickerPaint() {
     const btn = $('#modelPicker'), name = $('#pickerName'); if (!btn || !name) return; const e = AS.engine;
     const instances = Array.isArray(e.instances) ? e.instances : [];
     const pending = state.activeModel ? instances.find(i => i && (i.model_id || i.id) === state.activeModel && (i.state === 'loading' || i.status === 'loading' || i.loading === true)) : null;
-    // Loading always lives inside the toolbar capsule. Use a real value when the
-    // engine reports one; otherwise the same element shows motion without inventing a percentage.
+    // Loading lives inside the toolbar capsule. Only a typed, real progress value
+    // may show a bar; an unknown stage stays hidden rather than faking motion.
     const wholeLoading = !e.ready && e.state === 'loading';
     const loading = !!pending || wholeLoading;
-    const pct = instanceProgressOf(pending || (wholeLoading ? (e.status || {}) : null));
+    const progress = loading ? AS.modelRuntime.progressView((pending || (wholeLoading ? (e.status || {}) : null) || {}).progress) : null;
     btn.classList.toggle('ready', !!e.ready); btn.classList.toggle('loading', loading); btn.classList.toggle('error', !!e.status && !e.ready && e.state === 'error');
     let bar = btn.querySelector(':scope > .picker-progress');
-    if (!bar) { bar = document.createElement('span'); bar.id = 'pickerProgress'; bar.className = 'picker-progress'; bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', '模型加载进度'); bar.appendChild(document.createElement('i')); btn.appendChild(bar); }
-    bar.hidden = !loading; bar.classList.toggle('is-indeterminate', loading && pct == null);
-    if (loading) { bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); if (pct != null) bar.setAttribute('aria-valuenow', String(pct)); else bar.removeAttribute('aria-valuenow'); bar.firstElementChild.style.width = pct != null ? pct + '%' : ''; }
-    btn.setAttribute('aria-busy', loading ? 'true' : 'false'); btn.title = loading ? ('正在加载 ' + (state.activeModel || e.modelId || '模型') + '…') : '选择要加载的模型 (Ctrl+L)';
+    if (!bar) { bar = document.createElement('span'); bar.id = 'pickerProgress'; bar.className = 'picker-progress'; bar.appendChild(document.createElement('i')); btn.appendChild(bar); }
+    const showBar = !!(loading && progress && progress.hasValue);
+    bar.hidden = !showBar; bar.classList.remove('is-indeterminate');
+    if (showBar) {
+      bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', '模型加载进度'); bar.setAttribute('aria-valuemin', String(progress.ariaMin)); bar.setAttribute('aria-valuemax', String(progress.ariaMax)); bar.setAttribute('aria-valuenow', String(progress.ariaNow)); bar.setAttribute('aria-valuetext', progress.ariaText); bar.firstElementChild.style.width = progress.percent + '%';
+    } else {
+      bar.removeAttribute('role'); bar.removeAttribute('aria-label'); bar.removeAttribute('aria-valuemin'); bar.removeAttribute('aria-valuemax'); bar.removeAttribute('aria-valuenow'); bar.removeAttribute('aria-valuetext'); bar.firstElementChild.style.width = '0%';
+    }
+    btn.setAttribute('aria-busy', loading ? 'true' : 'false'); btn.title = loading ? ('正在加载 ' + (state.activeModel || e.modelId || '模型') + (progress && progress.hasValue ? ' · ' + progress.label : '…')) : '选择要加载的模型 (Ctrl+L)';
     let label;
     if (e.ready) {
       // A just-requested model stays selected while loading; show that real target
@@ -210,11 +210,14 @@
       }
       if (token !== engineRefreshSeq) return settleStale();
       const e = AS.engine; const wasReady = e.ready, wasState = e.state, hadStatus = !!e.status;
+      const prevInstanceSig = e._instanceSig || '';
       e.status = st; e.ready = !!st.ready; e.state = st.state || (st.ready ? 'ready' : 'stopped'); e.error = st.error || (st.state === 'error' ? (st.message || '引擎启动失败，请查看服务日志') : ''); e.managed = !!st.managed; e.instances = Array.isArray(st.instances) ? st.instances.filter(function (i) { return i && (i.model_id || i.id); }) : []; e.modelId = st.model_id || st.model || st.model_name || e.modelId || (e.config || {}).model_id || '';
+      const instanceSig = JSON.stringify(e.instances.map(function (i) { return [i.model_id || i.id, i.generation, i.state, i.ready, i.stop_kind, i.reason, i.progress, i.pid, i.port]; }));
+      e._instanceSig = instanceSig; e.revision = st.revision || 0;
       if (!AS.lib.loaded && !AS.lib.loading) AS.fetchLibrary();
       const cfgModel = AS.lib.models.find(m => m.configured); if (cfgModel) { e.modelId = (e.config || {}).model_id || e.modelId || cfgModel.name; }
       state.est = !!e.ready;
-      const changed = force || wasReady !== e.ready || wasState !== e.state || hadStatus !== !!e.status;
+      const changed = force || wasReady !== e.ready || wasState !== e.state || hadStatus !== !!e.status || prevInstanceSig !== instanceSig;
       if (e.ready) await AS.fetchModels(token);
       if (token !== engineRefreshSeq) return settleStale();
       pickerPaint(); if (AS.updateComposer) AS.updateComposer();
@@ -296,7 +299,17 @@
     await AS.refreshLogs(); await AS.refreshSystem();
     if (splash) splash.say('准备就绪');
     if (AS.engine.managed) { const mcfg = AS.lib.models.find(m => m.configured); AS.engine.modelId = AS.engine.modelId || AS.engine.config.model_id || (mcfg && mcfg.name) || ''; AS.engine.draftName = AS.engine.config.dflash_model_dir ? String(AS.engine.config.dflash_model_dir).replace(/[\\/]+$/, '').split(/[\\/]/).pop() : ''; }
-    setInterval(() => { if (!document.hidden) AS.refreshEngine(false); }, 2800);
+    // One self-scheduling poller: faster only while an instance or command is active.
+  let enginePollTimer = null;
+  const scheduleEnginePoll = function () {
+    clearTimeout(enginePollTimer);
+    const active = !!(AS.engine && ((AS.engine.instances || []).some(function (i) { return i && ['loading','stopping'].includes(i.state); })));
+    enginePollTimer = setTimeout(async function () {
+      if (!document.hidden) { try { await AS.refreshEngine(false); } catch (_) {} }
+      scheduleEnginePoll();
+    }, active ? 900 : 2800);
+  };
+  scheduleEnginePoll();
     setInterval(() => { if (!document.hidden && state.view === 'server') AS.refreshLogs(); }, 3200);
     setInterval(() => { if (!document.hidden) AS.refreshSystem(); }, 7000);
     window.addEventListener('focus', () => AS.refreshEngine(false));

@@ -825,18 +825,10 @@
     }, true);
     document.addEventListener('keyup', function (e) { if (e.key === 'Alt') syncQuickAlt(false); }, true);
     window.addEventListener('blur', function () { if (quickAltHeld) syncQuickAlt(false); });
-    function instanceFor(id) {
-      if (!id) return null;
-      const e = AS.engine || {}; const list = Array.isArray(e.instances) ? e.instances : [];
-      const item = list.find(function (i) { return i && (i.model_id || i.id) === id; });
-      if (item) return item;
-      // Legacy unmanaged bridges expose one top-level status instead of instances.
-      // Never project that status onto a managed conversation's unloaded model.
-      if (!list.length && e.managed === false && e.ready && e.status && e.modelId === id) return e.status;
-      return null;
-    }
-    function instanceReady(inst) { return !!(inst && inst.ready === true && (!inst.state || inst.state === 'ready')); }
-    function instanceLoading(inst) { return !!(inst && (inst.state === 'loading' || inst.status === 'loading' || inst.loading === true) && !instanceReady(inst)); }
+    function runtimeView(id) { return AS.modelRuntime.view(id, AS.engine); }
+    function instanceFor(id) { return id ? runtimeView(id).instance : null; }
+    function instanceReady(inst) { return !!(inst && AS.modelRuntime.phaseOf(inst) === 'ready'); }
+    function instanceLoading(inst) { return !!(inst && AS.modelRuntime.phaseOf(inst) === 'loading'); }
     function openQuickModels() {
       const pop = $('#popRoot'), btn = $('#modelPicker');
       if (!pop || !btn) return;
@@ -917,7 +909,10 @@
           list.push(item); byId[id] = item;
         }
         item.instance = inst;
-        if (inst.ready === true || inst.state === 'ready' || inst.state === 'loading') item.loaded = true;
+        const rv = AS.modelRuntime.view(id, AS.engine);
+        item.view = rv; item.phase = rv.phase; item.progress = rv.progress;
+        // Only a real READY instance belongs to Currently Loaded. Loading is its own group.
+        item.loaded = rv.ready; item.loading = rv.loading; item.stopping = rv.stopping; item.error = rv.error; item.resident = rv.phase !== 'absent';
       });
       return list;
     }
@@ -942,43 +937,64 @@
       const matches = function (m) { return !q || [m.name, m.id, m.quant, m.format, m.architecture, m.publisher, (m.capabilities || []).join(' ')].join(' ').toLowerCase().indexOf(q) >= 0; };
       // The real engine inventory is always surfaced first, as in the reference.
       const loadedShown = models.filter(function (m) { return m.loaded && matches(m); });
-      const shown = models.filter(function (m) { return !m.loaded && matches(m); }).sort(function (a, b) {
+      const residentAny = models.filter(function (m) { return m.resident && matches(m); });
+      const shown = models.filter(function (m) { return !m.resident && matches(m); }).sort(function (a, b) {
         const d = rank[sort](b) - rank[sort](a);
         return d || String(a.name).localeCompare(String(b.name));
       });
       $$('[data-qm-sort]').forEach(function (b) { b.classList.toggle('active', b.dataset.qmSort === sort); });
       if (loadedEl) {
-        if (!loadedShown.length) loadedEl.innerHTML = '';
+        // READY and LOADING are separate groups. Every loading row owns its own real progress.
+        const readyShown = models.filter(function (m) { return m.loaded && matches(m); });
+        const loadingShown = models.filter(function (m) { return m.loading && matches(m); });
+        const stoppingShown = models.filter(function (m) { return m.stopping && matches(m); });
+        const errorShown = models.filter(function (m) { return m.error && matches(m); });
+        const resident = readyShown.concat(loadingShown, stoppingShown, errorShown);
+        if (!resident.length) loadedEl.innerHTML = '';
         else {
           const st = AS.engine.status || {}, used = st.memory_used_bytes != null ? st.memory_used_bytes : st.vram_used_bytes, total = st.memory_total_bytes != null ? st.memory_total_bytes : st.vram_total_bytes;
           const memoryBytes = function (n) {
-            n = Number(n) || 0; if (n <= 0) return ''; if (n < 1024) return Math.round(n) + ' B';
+            if (n == null || !isFinite(Number(n)) || Number(n) < 0) return '';
+            n = Number(n); if (n < 1024) return Math.round(n) + ' B';
             const u = ['KB', 'MB', 'GB', 'TB']; let at = -1;
             do { n /= 1024; at++; } while (n >= 1024 && at < u.length - 1);
             return n.toFixed(2).replace(/\.00$/, '') + ' ' + u[at];
           };
-          const memory = used != null && total ? '<span class="qm-memory">Memory Consumption: <b>' + esc(memoryBytes(used)) + '</b> <i>/</i> ' + esc(memoryBytes(total)) + '</span>' : '';
-          const loadingInst = ((AS.engine && AS.engine.instances) || []).find(function (i) { return i && i.ready !== true && i.state === 'loading'; });
-          const pct = loadingInst ? instanceProgress(loadingInst) : (engineLoading() ? engineProgress() : null);
-          const progress = pct != null ? '<div class="qm-progress" role="progressbar" aria-label="模型加载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' : '';
-          loadedEl.innerHTML = progress + '<div class="qm-loaded-head"><span>Currently Loaded (' + loadedShown.length + ')</span>' + memory + '</div>' + loadedShown.map(quickRowHTML).join('');
+          const usedText = memoryBytes(used), totalText = memoryBytes(total);
+          const memory = usedText && totalText ? '<span class="qm-memory">Memory Consumption: <b>' + esc(usedText) + '</b> <i>/</i> ' + esc(totalText) + '</span>' : '';
+          const statusParts = [];
+          if (loadingShown.length) statusParts.push('加载中 ' + loadingShown.length);
+          if (stoppingShown.length) statusParts.push('卸载中 ' + stoppingShown.length);
+          if (errorShown.length) statusParts.push('异常 ' + errorShown.length);
+          const statusCount = statusParts.length ? '<span class="qm-loading-count"> · ' + statusParts.join(' · ') + '</span>' : '';
+          loadedEl.innerHTML = '<div class="qm-loaded-head"><span>Currently Loaded (' + readyShown.length + ')</span>' + statusCount + memory + '</div>' + resident.map(quickRowHTML).join('');
           $$('[data-qm-key]', loadedEl).forEach(function (row) {
-            const select = function (e) { if (e.target.closest('.qm-eject')) return; const m = loadedShown.find(function (x) { return x.key === row.dataset.qmKey; }); if (m) chooseQuickModel(m, e); };
-            row.onclick = select;
-            row.onkeydown = function (e) { if (e.target.closest('.qm-eject')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(e); } };
+            const m = readyShown.find(function (x) { return x.key === row.dataset.qmKey; });
+            if (!m) return;
+            row.onclick = function (e) { if (e.target.closest('.qm-eject')) return; chooseQuickModel(m, e); };
+            row.onkeydown = function (e) { if (e.target.closest('.qm-eject')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseQuickModel(m, e); } };
           });
           $$('.qm-eject', loadedEl).forEach(function (b) {
             const row = b.closest('[data-qm-key]');
-            const target = loadedShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
+            const target = readyShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
             b.onclick = async function (e) {
               e.stopPropagation(); if (b.disabled || !target) return; b.disabled = true;
-              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('已卸载 ' + target.name, 'ok'); await AS.refreshEngine(true); paintQuickModels(); }
-              catch (err) { AS.toast('卸载失败：' + err.message, 'error'); b.disabled = false; }
+              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('正在卸载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
+              catch (err) { AS.toast('卸载失败：' + ((err && err.message) || err), 'error'); b.disabled = false; await AS.refreshEngine(true); }
+            };
+          });
+          $$('.qm-cancel', loadedEl).forEach(function (b) {
+            const row = b.closest('[data-qm-key]');
+            const target = loadingShown.find(function (x) { return row && x.key === row.dataset.qmKey; });
+            b.onclick = async function (e) {
+              e.stopPropagation(); if (b.disabled || !target) return; b.disabled = true;
+              try { await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: target.id } }); AS.toast('正在取消加载 ' + target.name, 'info'); await AS.refreshEngine(true); paintQuickModels(); }
+              catch (err) { AS.toast('取消失败：' + ((err && err.message) || err), 'error'); await AS.refreshEngine(true); paintQuickModels(); }
             };
           });
         }
       }
-      if (!shown.length) { listEl.innerHTML = ''; if (!loadedShown.length) {
+      if (!shown.length) { listEl.innerHTML = ''; if (!residentAny.length) {
         listEl.innerHTML = quickEmptyHTML(q, models.length);
         bindQuickEmpty();
         } restoreScroll(); return;
@@ -1004,15 +1020,8 @@
       return st.state === 'loading' || st.loading === true || AS.engine.loading === true;
     }
     // Only real status values: no progress is invented when the backend reports none.
-    function instanceProgress(inst) {
-      const st = inst || {}, health = st.health || {};
-      const raw = st.progress != null ? st.progress : (st.loading_progress != null ? st.loading_progress : health.progress);
-      if (raw == null || raw === '') return null;
-      const n = Number(raw);
-      if (!isFinite(n) || n < 0) return null;
-      return Math.min(100, Math.round(n <= 1 ? n * 100 : n));
-    }
-    function engineProgress() { return instanceProgress(AS.engine.status || {}); }
+    function instanceProgress(inst) { return AS.modelRuntime.progressView(inst && inst.progress).percent; }
+    function engineProgress() { return AS.modelRuntime.progressView((AS.engine.status || {}).progress).percent; }
     function qmSize(n) {
       n = Number(n) || 0; if (n <= 0) return ''; if (n < 1024) return Math.round(n) + ' B';
       const u = ['KB', 'MB', 'GB', 'TB']; let at = -1; do { n /= 1024; at++; } while (n >= 1024 && at < u.length - 1);
@@ -1039,27 +1048,31 @@
     }
 
     function quickRowHTML(m) {
+      const isStatus = !!(m.loading || m.stopping || m.error);
       const active = !!(m.loaded && (state.activeModel ? state.activeModel === m.id : AS.engine.modelId === m.id));
-      const isLoading = !!(m.loaded && ((m.instance && m.instance.ready !== true && m.instance.state === 'loading') || (!m.instance && active && engineLoading())));
-      const pct = isLoading ? (m.instance ? instanceProgress(m.instance) : engineProgress()) : null;
+      const meta = '<span class="qm-ident"><span class="qm-name">' + esc(m.name) + '</span><span class="qm-meta">' + metaChipsHTML(m) + '</span><span class="qm-caps">' + capChipsHTML(m) + '</span></span>';
+      if (isStatus) {
+        const pv = m.progress || AS.modelRuntime.progressView(m.instance && m.instance.progress);
+        const canBar = m.loading && pv.hasValue;
+        const bar = canBar ? '<div class="qm-progress" role="progressbar" aria-label="' + esc(m.id + ' 加载进度') + '" aria-valuemin="' + pv.ariaMin + '" aria-valuemax="' + pv.ariaMax + '" aria-valuenow="' + pv.ariaNow + '" aria-valuetext="' + esc(pv.ariaText) + '"><i style="width:' + pv.percent + '%"></i></div>' : '';
+        const cancel = m.loading && AS.engine && AS.engine.managed ? '<button type="button" class="qm-cancel" title="只取消这个模型的加载" aria-label="取消加载 ' + esc(m.id) + '">取消</button>' : '';
+        const text = m.loading ? pv.label : m.stopping ? (m.view && m.view.stopKind === 'cancel' ? '正在取消加载' : m.view && m.view.stopKind === 'cleanup' ? '正在清理失败实例' : '正在卸载') : '加载失败';
+        const dataState = m.stopping ? 'stopping' : m.error ? 'error' : 'loading';
+        return '<div class="qm-row qm-loading-item" role="status" aria-live="polite" data-qm-key="' + esc(m.key) + '" data-qm-state="' + dataState + '" title="' + esc(m.id) + '">' + meta + '<span class="qm-loading">' + esc(text) + '</span>' + cancel + bar + '</div>';
+      }
       const publisher = m.publisher || '';
       const params = m.params || '';
       const format = m.format ? '<span class="qm-format-chip" title="权重格式">' + esc(m.format) + '</span>' : '';
-      const canEject = m.loaded && !isLoading && AS.engine && AS.engine.managed;
-      // A resident row is a runtime object, not an editable library entry. As in the reference,
-      // it exposes identity + the sole lifecycle action Eject; launch/metadata columns belong only
-      // to models that are still available to configure and load.
+      const canEject = m.loaded && AS.engine && AS.engine.managed;
       return '<div class="qm-row' + (active ? ' active' : '') + (m.loaded ? ' loaded' : '') + '" tabindex="0" role="option" aria-selected="' + (active ? 'true' : 'false') + '" data-qm-key="' + esc(m.key) + '" title="' + esc(m.id) + '">' +
-        '<span class="qm-ident"><span class="qm-name">' + esc(m.name) + '</span><span class="qm-meta">' + metaChipsHTML(m) + '</span><span class="qm-caps">' + capChipsHTML(m) + '</span></span>' +
+        meta +
         (!m.loaded ? '<span class="qm-pub" title="' + esc(publisher) + '">' + esc(publisher) + '</span>' +
           '<span class="qm-params">' + esc(params) + '</span>' +
           '<span class="qm-arch">' + (m.architecture ? '<span class="qm-arch-badge">' + esc(m.architecture) + '</span>' : '') + '</span>' : '') +
-        (isLoading ? '<span class="qm-loading">Loading' + (pct != null ? ' ' + pct + '%' : '...') + '</span>' : '') +
         (!m.loaded ? format : '') +
-        (m.loaded && !isLoading ? '<button type="button" class="qm-eject"' + (canEject ? '' : ' disabled title="此模型由外部上游管理，无法在此卸载"') + '>' + icon('upload', 'sm') + '<span>Eject</span></button>' : '') +
-        (!m.loaded ? '<span class="qm-size">' + qmSize(m.size) + '</span>' + '<span class="qm-chev">' + icon('chevronright', 'sm') + '</span>' : '') + '</div>';
+        (m.loaded ? '<button type="button" class="qm-eject"' + (canEject ? '' : ' disabled title="此模型由外部上游服务管理，无法在此卸载"') + '>' + icon('upload', 'sm') + '<span>Eject</span></button>' : '') +
+        (!m.loaded ? '<span class="qm-size">' + qmSize(m.size) + '</span><span class="qm-chev">' + icon('chevronright', 'sm') + '</span>' : '') + '</div>';
     }
-
     function rememberSelectedModel(id) { if (AS.rememberConversationModel) AS.rememberConversationModel(id); else state.activeModel = id; AS.saveNow(); }
     // Shared by automatic picker choice, the conversation recall capsule and Ctrl+R.
     // It starts only the requested model; other resident instances stay untouched.
@@ -1084,6 +1097,7 @@
     }
     AS.loadModelForChat = loadModelForChat;
     function chooseQuickModel(m, e) {
+      if (m.loading) { AS.toast('模型正在加载中：' + (m.name || m.id), 'info', 2200); return; }
       const manual = manualPreference() !== (quickAltHeld || !!(e && e.altKey));
       const pop = $('#popRoot'), oldQuick = pop && pop.querySelector('.ref-quick-models');
       if (oldQuick && AS.animateDismiss) AS.animateDismiss(oldQuick, function () { if (pop.querySelector('.ref-quick-models') === oldQuick) pop.replaceChildren(); });

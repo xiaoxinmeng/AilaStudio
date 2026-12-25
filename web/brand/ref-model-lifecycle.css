@@ -1,0 +1,24 @@
+/* Model lifecycle: fixed geometry, data-driven progress only. No sweep/tween substitutes. */
+.dev-load-progress,
+.qm-progress { overflow: hidden; }
+.dev-load-progress > i,
+.qm-progress > i { transition: none !important; animation: none !important; transform: none !important; }
+.dev-load-progress.is-indeterminate { display: none; }
+.dev-model.dev-model-stopping { cursor: default; opacity: .78; background: var(--surface); }
+.dev-model.dev-model-stopping:hover { background: var(--surface); border-color: var(--border); cursor: default; }
+.dev-model-stopping .dev-loading-spin { display: none; }
+.dev-model-stopping .dev-stopping-label { color: var(--text-2); font-size: 10.5px; font-weight: 650; letter-spacing: .25px; }
+.dev-model-stopping .dev-eject.btn { opacity: .58; cursor: default; }
+.qm-row.qm-loading-item { height: auto; min-height: 45px; flex-wrap: wrap; cursor: default; align-items: center; row-gap: 5px; }
+.qm-row.qm-loading-item .qm-progress { order: 10; flex: 0 0 100%; height: 3px; border-radius: 999px; margin: 0 2px 5px; }
+.qm-row.qm-loading-item .qm-loading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qm-row.qm-loading-item .qm-loading { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.qm-cancel { display: inline-flex; align-items: center; justify-content: center; height: 25px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font: inherit; font-size: 10.5px; cursor: pointer; }
+.qm-cancel:hover { color: var(--text); background: var(--soft); }
+.qm-cancel:disabled { opacity: .55; cursor: default; }
+.qm-row.qm-loading-item .qm-eject { display: none; }
+@media (prefers-reduced-motion: reduce) { .qm-cancel { transition: none !important; } }
+
+/* Toolbar capsule: only a measured/stage value may show; unknown is hidden, never a sweeping fake bar. */
+#modelPicker .picker-progress[hidden] { display: none !important; }
+#modelPicker .picker-progress > i { transition: none !important; animation: none !important; transform: none !important; }

@@ -34,6 +34,7 @@ import mcp_config
 import recycle_bin
 import reasoning_split
 import runtime_manager
+import engine_lifecycle
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -448,14 +449,19 @@ def process_is_alive(pid):
         try:
             import ctypes
             kernel = ctypes.windll.kernel32
+            from ctypes import wintypes
             kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
             kernel.OpenProcess.restype = ctypes.c_void_p
-            handle = kernel.OpenProcess(0x1000, False, pid)
+            kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel.OpenProcess(0x1000, False, int(pid))
             if not handle:
                 return False
-            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            code = wintypes.DWORD(0)
+            ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
             kernel.CloseHandle(handle)
-            return True
+            return bool(ok) and int(code.value) == 259  # STILL_ACTIVE
         except Exception:
             return False
     try:
@@ -472,6 +478,57 @@ def owned_process_alive(proc, pid):
     if callable(poll) and poll() is not None:
         return False
     return process_is_alive(pid)
+
+
+def process_tree_pids(root_pid):
+    """Return root plus its current descendants using a read-only OS snapshot.
+
+    Windows keeps the creator parent id on many orphaned children, so known
+    descendants must be retained by the supervisor even after their parent exits.
+    """
+    try:
+        root = int(root_pid)
+    except (TypeError, ValueError):
+        return set()
+    pids = {root}
+    if os.name != "nt" or root <= 0:
+        return pids
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+        kernel = ctypes.windll.kernel32
+        kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        kernel.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel.Process32FirstW.restype = wintypes.BOOL
+        kernel.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel.Process32NextW.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        snap = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return pids
+        entries = {}
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                entries[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+                ok = kernel.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel.CloseHandle(snap)
+        changed = True
+        while changed:
+            changed = False
+            for child, parent in entries.items():
+                if parent in pids and child not in pids:
+                    pids.add(child)
+                    changed = True
+    except Exception:
+        pass
+    return pids
 
 
 def engine_health(host, port, timeout=2.0):
@@ -540,7 +597,10 @@ class AppState:
         self.store = Store()
         self.store.ensure_settings()
         self.cancels = CancelState()
-        self.unsupported_chat_fields = set()
+        # Capability fallback is per target model, never an App-global verdict on all engines.
+        self.unsupported_chat_fields = {}
+        self._engine_revision = 0
+        self._engine_generation = 0
         self.engine_lock = threading.RLock()
         self.engine_process = None
         self.engine_pid = None
@@ -652,14 +712,20 @@ class AppState:
             del self.logs[:-400]
         stderr_log(str(message))
 
-    def note_unsupported_chat_field(self, field):
+    @staticmethod
+    def chat_capability_key(model_id):
+        return str(model_id or "__default__").strip() or "__default__"
+
+    def note_unsupported_chat_field(self, field, model_id=None):
         if field not in OPTIONAL_FORWARD_KEYS:
             return
+        key = self.chat_capability_key(model_id)
         with self.log_lock:
-            fresh = field not in self.unsupported_chat_fields
-            self.unsupported_chat_fields.add(field)
+            fields = self.unsupported_chat_fields.setdefault(key, set())
+            fresh = field not in fields
+            fields.add(field)
         if fresh:
-            self.log("Engine rejected optional chat field %s; omitting it for this engine." % field)
+            self.log("Engine rejected optional chat field %s; omitting it only for model target %s." % (field, key))
 
     def set_server_enabled(self, enabled):
         if not isinstance(enabled, bool):
@@ -749,6 +815,7 @@ class AppState:
                 rep = self._representative_engine_locked()
                 payload = dict(rep.get("status") or {}) if rep is not None else dict(self.engine_status)
                 payload["instances"] = [dict(rec.get("status") or {}) for rec in self.engine_instances.values()]
+                payload["revision"] = int(getattr(self, "_engine_revision", 0))
             else:
                 payload = dict(self.engine_status)
         if not self.managed:
@@ -857,7 +924,12 @@ class AppState:
         requested, model_dir = self._managed_model_spec(model_id)
         with self.engine_lock:
             existing = self.engine_instances.get(requested)
+            existing_state = str(((existing or {}).get("status") or {}).get("state") or "").lower()
+            if existing and existing_state == "stopping":
+                raise ApiError(409, "engine_stopping", "model instance is still stopping; wait until its process tree exits and port is released")
             if existing and owned_process_alive(existing.get("proc"), existing.get("pid")):
+                if existing_state == "error":
+                    raise ApiError(409, "engine_cleanup_required", "failed model instance still owns resources; retry cleanup before starting it again")
                 return {"ok": True, "managed": True, "pid": existing.get("pid"), "model_id": requested, "message": "engine already started by Aila Ui", "state": existing.get("status", {}).get("state")}
             if existing:
                 self.engine_instances.pop(requested, None)
@@ -919,10 +991,16 @@ class AppState:
                 proc = subprocess.Popen(args, cwd=str(self.engine_exe.parent), env=clean_env, stdin=subprocess.DEVNULL, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, close_fds=True)
             rec["proc"] = proc
             rec["pid"] = proc.pid
+            # A new generation invalidates only this target's compatibility memory.
             with self.log_lock:
-                self.unsupported_chat_fields.clear()
-            rec["status"].update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, log_file=str(rec["log_path"]), args=args, model=str(model_dir), model_id=requested, model_dir=str(model_dir), port=port, url=rec["url"], models_url=rec["url"] + "/v1/models", health=None, health_code=None)
+                self.unsupported_chat_fields.pop(self.chat_capability_key(requested), None)
+            self._engine_generation += 1
+            generation = self._engine_generation
+            rec["generation"] = generation
+            rec["known_pids"] = process_tree_pids(proc.pid)
+            rec["status"].update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, generation=generation, stop_kind=None, log_file=str(rec["log_path"]), args=args, model=str(model_dir), model_id=requested, model_dir=str(model_dir), port=port, url=rec["url"], models_url=rec["url"] + "/v1/models", health=None, health_code=None, progress=engine_lifecycle.make_progress("unknown", stageKey="starting"))
             self.engine_instances[requested] = rec
+            self._engine_revision += 1
             self._sync_engine_aliases()
             stderr_log("managed_engine_started model=" + requested + " pid=" + str(proc.pid) + " port=" + str(port))
             self.log("Managed engine starting: %s (pid %s, port %s, context %s)" % (requested, proc.pid, port, launch_context))
@@ -957,8 +1035,9 @@ class AppState:
             if not owned_process_alive(proc, pid):
                 with self.engine_lock:
                     current = self.engine_instances.get(target_id)
-                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
-                        current["status"].update(status="error", state="error", ready=False, managed=True, reason="engine_process_exited", pid=pid)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid and (current.get("status") or {}).get("state") != "stopping":
+                        current["status"].update(status="error", state="error", ready=False, managed=True, reason="engine_process_exited", pid=pid, progress=engine_lifecycle.make_progress("unknown", stageKey="exited"))
+                        self._engine_revision += 1
                         self._sync_engine_aliases()
                 raise ApiError(500, "engine_exited", "managed engine process exited during model loading")
             remaining = deadline - time.monotonic()
@@ -969,8 +1048,9 @@ class AppState:
             if state == "ready":
                 with self.engine_lock:
                     current = self.engine_instances.get(target_id)
-                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
-                        current["status"].update(status="ready", state="ready", ready=True, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid and (current.get("status") or {}).get("state") != "stopping":
+                        current["status"].update(status="ready", state="ready", ready=True, managed=True, reason=reason, pid=pid, health=payload, health_code=code, progress=engine_lifecycle.progress_from_native_health(code, payload))
+                        self._engine_revision += 1
                         self._sync_engine_aliases()
                 stderr_log("managed_engine_ready model=" + target_id + " pid=" + str(pid) + " port=" + str(port))
                 self.log("Model ready: %s on port %s" % (target_id, port))
@@ -978,18 +1058,20 @@ class AppState:
             if state == "loading":
                 with self.engine_lock:
                     current = self.engine_instances.get(target_id)
-                    if current is rec and current.get("proc") is proc and current.get("pid") == pid:
-                        current["status"].update(status="loading", state="loading", ready=False, managed=True, reason=reason, pid=pid, health=payload, health_code=code)
+                    if current is rec and current.get("proc") is proc and current.get("pid") == pid and (current.get("status") or {}).get("state") != "stopping":
+                        progress = engine_lifecycle.progress_from_native_health(code, payload)
+                        before = (current["status"].get("reason"), current["status"].get("progress"), current["status"].get("health_code"))
+                        after = (reason, progress, code)
+                        if before != after:
+                            current["status"].update(status="loading", state="loading", ready=False, managed=True, reason=reason, pid=pid, health=payload, health_code=code, progress=progress)
+                            self._engine_revision += 1
                         self._sync_engine_aliases()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(0.5, remaining))
-        with self.engine_lock:
-            current = self.engine_instances.get(target_id)
-            if current is rec and current.get("proc") is proc and current.get("pid") == pid:
-                current["status"].update(status="error", state="error", ready=False, managed=True, reason="ready_timeout", pid=pid)
-                self._sync_engine_aliases()
+        # A caller's wait deadline is not an engine failure. The owned supervisor
+        # remains authoritative and the still-running instance keeps loading.
         raise ApiError(504, "engine_ready_timeout", "managed engine did not become ready within " + str(effective_timeout) + " seconds")
 
     def ensure_engine_monitor(self, model_id=None):
@@ -1029,68 +1111,165 @@ class AppState:
         except Exception as exc:
             stderr_log("managed_engine_monitor_failed model=" + str(target_id) + ": " + repr(exc))
 
-    def _stop_record(self, rec):
-        mid = rec["model_id"]
-        proc, pid = rec.get("proc"), rec.get("pid")
-        if proc is None or not pid or not owned_process_alive(proc, pid):
-            with self.engine_lock:
-                if self.engine_instances.get(mid) is rec:
-                    self.engine_instances.pop(mid, None)
-                    self._sync_engine_aliases()
-            return {"ok": True, "managed": True, "model_id": mid, "message": "engine already stopped"}
+    def _publish_cleanup_failed(self, rec):
+        with self.engine_lock:
+            if self.engine_instances.get(rec["model_id"]) is rec:
+                rec["status"].update(status="error", state="error", ready=False, managed=True, reason="cleanup_failed", progress=engine_lifecycle.make_progress("unknown", stageKey="cleanup_failed"))
+                self._engine_revision += 1
+                self._sync_engine_aliases()
+
+    def _finish_stop(self, rec, generation):
         try:
-            if os.name == "nt":
-                proc.send_signal(signal.CTRL_BREAK_EVENT)
-            else:
-                proc.terminate()
-        except Exception:
-            pass
+            result = self._stop_record(rec)
+            rec["last_stop_result"] = result
+            if not result.get("ok"):
+                stderr_log("managed_engine_cleanup_failed model=%s pid=%s" % (rec.get("model_id"), rec.get("pid")))
+        except Exception as exc:
+            stderr_log("managed_engine_cleanup_exception model=%s: %r" % (rec.get("model_id"), exc))
+            self._publish_cleanup_failed(rec)
+
+    def _stop_record(self, rec):
+        """Idempotent resource transaction for one owned instance only.
+
+        A lease is returned only after the captured root+descendant process tree
+        no longer exists AND the owned port stops accepting connections. Failure
+        stays visible in the registry as cleanup_failed; never pop prematurely.
+        """
+        mid = rec["model_id"]
+        proc, pid, port = rec.get("proc"), rec.get("pid"), rec.get("port")
+        root_alive_before = bool(proc is not None and pid and owned_process_alive(proc, pid))
+        known = set(rec.get("known_pids") or set())
+        if pid:
+            known |= process_tree_pids(pid)
+            known.add(int(pid))
+        rec["known_pids"] = known
+
+        def refresh_tree():
+            nonlocal known
+            if pid:
+                known |= process_tree_pids(pid)
+                rec["known_pids"] = set(known)
+
+        def live_pids():
+            refresh_tree()
+            alive = []
+            for candidate in known:
+                if not candidate:
+                    continue
+                # Reap the owned root first: Windows can still open a terminated
+                # process object while our Popen handle retains it.
+                if candidate == pid and proc is not None:
+                    poll = getattr(proc, "poll", None)
+                    if callable(poll) and poll() is not None:
+                        continue
+                if process_is_alive(candidate):
+                    alive.append(candidate)
+            return sorted(alive)
+
+        if root_alive_before:
+            try:
+                if os.name == "nt":
+                    proc.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    proc.terminate()
+            except Exception:
+                pass
         deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
-            if not owned_process_alive(proc, pid):
-                with self.engine_lock:
-                    if self.engine_instances.get(mid) is rec:
-                        self.engine_instances.pop(mid, None)
-                        self._sync_engine_aliases()
-                stderr_log("managed_engine_stopped model=" + mid + " pid=" + str(pid))
-                return {"ok": True, "managed": True, "model_id": mid, "message": "engine stopped"}
+            if not live_pids():
+                break
             time.sleep(0.2)
-        if owned_process_alive(proc, pid):
-            stderr_log("managed_engine_stop_graceful_timeout model=" + mid + " pid=" + str(pid) + "; forcing owned process")
+        # A dead parent does not imply a dead worker. Force every still-live
+        # captured descendant by its own pid, not only the original root.
+        for target_pid in sorted(live_pids(), reverse=True):
+            stderr_log("managed_engine_stop_force model=%s pid=%s" % (mid, target_pid))
             if os.name == "nt":
                 try:
-                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+                    subprocess.run(["taskkill", "/PID", str(target_pid), "/T", "/F"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
                 except Exception:
-                    pass
+                    try:
+                        os.kill(target_pid, signal.SIGTERM)
+                    except Exception:
+                        pass
             else:
                 try:
-                    proc.kill()
+                    os.kill(target_pid, signal.SIGTERM)
                 except Exception:
                     pass
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            if not owned_process_alive(proc, pid):
-                with self.engine_lock:
-                    if self.engine_instances.get(mid) is rec:
-                        self.engine_instances.pop(mid, None)
-                        self._sync_engine_aliases()
-                stderr_log("managed_engine_stopped model=" + mid + " pid=" + str(pid))
-                return {"ok": True, "managed": True, "model_id": mid, "message": "engine stopped"}
+        deadline = time.monotonic() + 6.0
+        alive = live_pids()
+        while alive and time.monotonic() < deadline:
             time.sleep(0.2)
-        return {"ok": False, "managed": True, "model_id": mid, "message": "engine still exiting", "detail": {"pid": pid}}
+            alive = live_pids()
+        if alive:
+            self._publish_cleanup_failed(rec)
+            return {"ok": False, "managed": True, "model_id": mid, "state": "error", "reason": "cleanup_failed", "message": "engine process tree still alive", "detail": {"pids": alive, "port": port}}
+        # The process tree is gone. Wait briefly for the listening socket to
+        # finish closing before returning the port to the allocator.
+        port_open = False
+        if port:
+            port_deadline = time.monotonic() + 2.0
+            while True:
+                port_open = port_is_open(self.engine_host, int(port), timeout=0.15)
+                if not port_open or time.monotonic() >= port_deadline:
+                    break
+                time.sleep(0.1)
+        if port_open:
+            self._publish_cleanup_failed(rec)
+            return {"ok": False, "managed": True, "model_id": mid, "state": "error", "reason": "cleanup_failed", "message": "owned engine port is still listening", "detail": {"pid": pid, "port": port}}
+        with self.engine_lock:
+            if self.engine_instances.get(mid) is rec:
+                self.engine_instances.pop(mid, None)
+                self._engine_revision += 1
+                self._sync_engine_aliases()
+        stderr_log("managed_engine_stopped model=%s pid=%s port=%s" % (mid, pid, port))
+        return {"ok": True, "managed": True, "model_id": mid, "state": "stopped", "message": "engine stopped", "released": {"pid": pid, "port": port}}
 
-    def stop_managed_engine(self, model_id=None):
+    def request_stop_managed_engine(self, model_id=None, stop_kind=None):
+        """Publish stopping first and return promptly; actual cleanup is supervised."""
         with self.engine_lock:
             rec = self.engine_instances.get(str(model_id)) if model_id is not None else (self.engine_instances.get(self.engine_model_id) or self._representative_engine_locked())
             if rec is None:
-                self.engine_status.update(status="unmanaged", state="unmanaged", ready=False, managed=False, reason="no_engine_started_by_aili", pid=None)
-                return {"ok": True, "managed": False, "message": "no engine started by Aila Ui"}
-        return self._stop_record(rec)
+                return {"ok": True, "accepted": True, "managed": False, "model_id": model_id, "state": "stopped", "message": "engine already stopped", "revision": int(self._engine_revision)}
+            mid = rec["model_id"]
+            previous = str((rec.get("status") or {}).get("state") or "").lower()
+            existing_thread = rec.get("stop_thread")
+            if previous == "stopping" and existing_thread is not None and existing_thread.is_alive():
+                return {"ok": True, "accepted": True, "managed": True, "model_id": mid, "state": "stopping", "stop_kind": rec["status"].get("stop_kind"), "idempotent": True, "revision": int(self._engine_revision)}
+            kind = stop_kind or ("cancel" if previous == "loading" else ("cleanup" if previous in ("error", "cleanup_failed") else "eject"))
+            generation = rec.get("generation") or int(getattr(self, "_engine_generation", 0))
+            rec["stop_previous_state"] = previous
+            rec["status"].update(status="stopping", state="stopping", ready=False, managed=True, reason="stopping_requested", stop_kind=kind, progress=engine_lifecycle.make_progress("unknown", stageKey="stopping"))
+            self._engine_revision += 1
+            self._sync_engine_aliases()
+            thread = threading.Thread(target=self._finish_stop, args=(rec, generation), daemon=True, name="aili-engine-stop-" + mid[:24])
+            rec["stop_thread"] = thread
+            thread.start()
+            revision = int(self._engine_revision)
+        return {"ok": True, "accepted": True, "managed": True, "model_id": mid, "state": "stopping", "stop_kind": kind, "idempotent": False, "revision": revision}
+
+    def stop_managed_engine(self, model_id=None):
+        """Synchronous compatibility entry used by internal callers/shutdown."""
+        with self.engine_lock:
+            target = self.engine_instances.get(str(model_id)) if model_id is not None else (self.engine_instances.get(self.engine_model_id) or self._representative_engine_locked())
+            rec = target
+        if rec is None:
+            return self.request_stop_managed_engine(model_id)
+        first = self.request_stop_managed_engine(rec["model_id"])
+        thread = rec.get("stop_thread")
+        if thread is not None:
+            thread.join(timeout=24)
+        with self.engine_lock:
+            still_present = self.engine_instances.get(rec["model_id"]) is rec
+            result = rec.get("last_stop_result")
+        if not still_present and result is None:
+            return {"ok": True, "managed": True, "model_id": rec["model_id"], "state": "stopped", "message": "engine stopped", "revision": int(self._engine_revision)}
+        return result or {"ok": False, "managed": True, "model_id": rec["model_id"], "state": "error", "reason": "cleanup_failed", "message": "engine cleanup did not finish"}
 
     def _stop_all_managed_engines(self):
         with self.engine_lock:
             records = list(self.engine_instances.values())
-        return [self._stop_record(rec) for rec in records]
+        return [self.stop_managed_engine(rec["model_id"]) for rec in records]
 
     def engine_target_for_model(self, model_id=None):
         if not self.managed:
@@ -1657,7 +1836,8 @@ class Handler(BaseHTTPRequestHandler):
                 model_id = body.get("model_id")
                 if model_id is not None and (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160):
                     raise ApiError(400, "bad_request", "model_id must be a non-empty string of at most 160 characters")
-                return self._send_json(200, self.app.stop_managed_engine(model_id))
+                result = self.app.request_stop_managed_engine(model_id)
+                return self._send_json(202 if result.get("state") == "stopping" else 200, result)
             if path == "/api/engine/wait":
                 if not self.app.managed:
                     raise ApiError(409, "engine_not_managed", "managed engine lifecycle is disabled")
@@ -1810,8 +1990,9 @@ class Handler(BaseHTTPRequestHandler):
             for key in FORWARD_KEYS:
                 if key in body:
                     payload[key] = body[key]
+            capability_key = self.app.chat_capability_key(effective_model)
             with self.app.log_lock:
-                unsupported_fields = tuple(self.app.unsupported_chat_fields)
+                unsupported_fields = tuple(self.app.unsupported_chat_fields.get(capability_key, ()))
             for key in unsupported_fields:
                 payload.pop(key, None)
             self.app.log("Chat request started (" + str(payload["model"]) + ", stream=" + str(payload["stream"]).lower() + ")")
@@ -1882,7 +2063,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(field, str) or field not in OPTIONAL_FORWARD_KEYS or field not in payload:
             return False
         payload.pop(field, None)
-        self.app.note_unsupported_chat_field(field)
+        self.app.note_unsupported_chat_field(field, payload.get("model"))
         return True
 
     def open_upstream(self, payload):

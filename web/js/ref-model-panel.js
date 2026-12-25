@@ -30,53 +30,30 @@
     const id = String((m && (m.id || m.name)) || ''), name = String((m && m.name) || '');
     return values.some(function (value) { const key = String(value || ''); return !!key && (key === id || (!!name && key === name)); });
   }
-  function loadingState(raw) { return ['loading', 'starting', 'initializing', 'warmup'].indexOf(String(raw || '').toLowerCase()) >= 0; }
-  function instanceIds(i) { return [i && i.model_id, i && i.id, i && i.model, i && i.model_name]; }
-  MP.isLoaded = function (m) {
-    if (!m || !MP.isLLM(m)) return false;
-    const eng = AS.engine || {};
-    const instances = Array.isArray(eng.instances) ? eng.instances : [];
-    if (instances.length) return instances.some(function (i) { return i && i.state !== 'loading' && (i.ready === true || i.state === 'ready') && modelMatches(m, instanceIds(i)); });
-    if (!(eng.ready && eng.managed && eng.modelId)) return false;
-    return modelMatches(m, [eng.modelId]);
-  };
-  // Loading is already resident: it consumes resources and its startup options are fixed too.
-  MP.isLoading = function (m) {
-    if (!m || !MP.isLLM(m)) return false;
-    const eng = AS.engine || {}, instances = Array.isArray(eng.instances) ? eng.instances : [];
-    if (instances.length) return instances.some(function (i) { return i && i.ready !== true && loadingState(i.state || i.status) && modelMatches(m, instanceIds(i)); });
-    // Legacy/global bridges have no per-instance inventory. A loading global engine cannot load another model.
-    const status = eng.status || {}, raw = eng.state || status.state || status.status;
-    if (!(eng.loading === true || loadingState(raw))) return false;
-    const ids = [eng.modelId, eng.model, status.model_id, status.modelId, status.model].filter(Boolean);
-    return !ids.length || modelMatches(m, ids);
-  };
-  // Ready or loading instances have fixed load-time parameters. They may be selected or ejected,
-  // but their launch settings must not be presented as editable until they are unloaded.
-  MP.isLive = function (m) {
-    if (typeof m === 'string' || typeof m === 'number') m = { id: String(m), name: String(m) };
-    if (!m || typeof m !== 'object') return false;
-    if (MP.isLoaded(m) || MP.isLoading(m)) return true;
-    const eng = AS.engine || {}, instances = Array.isArray(eng.instances) ? eng.instances : [];
-    // Keep this independent from Use in New Chat: an external/single engine may be ready with a model
-    // even though it is not chat-selectable through the managed instance list.
-    if (instances.length) return instances.some(function (i) { return i && (i.ready === true || i.state === 'ready') && modelMatches(m, instanceIds(i)); });
-    if (eng.ready === true || eng.state === 'ready') {
-      const status = eng.status || {}, ids = [eng.modelId, eng.model, eng.model_id, eng.model_name, status.model_id, status.modelId, status.model, status.model_name].filter(Boolean);
-      return !ids.length || modelMatches(m, ids);
-    }
-    return (Array.isArray(eng.models) ? eng.models : []).some(function (row) {
-      return row && (row.loaded === true || row.ready === true || row.state === 'ready') && modelMatches(m, [row.id || row.model_id || row.name || row.model]);
-    });
-  };
+  function runtimeView(m) {
+    if (!m || !AS.modelRuntime) return null;
+    if (typeof m === 'string') m = { id: m, name: m };
+    var id = m.id || m.name || m.model_id || '';
+    return id ? AS.modelRuntime.view(id, AS.engine) : null;
+  }
+  MP.view = runtimeView;
+  MP.isLoaded = function (m) { return !!(MP.isLLM(m) && runtimeView(m) && runtimeView(m).ready); };
+  // Loading and stopping are still resident: startup options are locked.
+  MP.isLoading = function (m) { return !!(MP.isLLM(m) && runtimeView(m) && runtimeView(m).loading); };
+  MP.isStopping = function (m) { return !!(MP.isLLM(m) && runtimeView(m) && runtimeView(m).stopping); };
+  MP.isLive = function (m) { var v = runtimeView(m); return !!(v && !v.absent); };
   MP.canUse = m => !!(MP.isLLM(m) && MP.isLoaded(m));
   function useState(m) {
     const llm = !!MP.isLLM(m), configured = !!(m && m.configured === true);
-    const ready = !!(AS.engine && AS.engine.ready), canUse = MP.canUse(m);
+    const view = runtimeView(m) || { phase:'absent', ready:false, loading:false, stopping:false, error:false, canChat:false, progress:AS.modelRuntime.progressView(null) };
+    const canUse = !!(llm && view.ready);
     let title = 'Chat requires a language model';
-    if (llm && !canUse) title = ready ? 'Load this local model to use it in a conversation' : 'Load this local model before using it in a new conversation';
-    else if (canUse) title = 'Use this model in a new conversation';
-    return { llm, configured, ready, canUse, title };
+    if (llm && view.ready) title = 'Use this model in a new conversation';
+    else if (llm && view.loading) title = 'Model is loading; chat will be available when ready';
+    else if (llm && view.stopping) title = 'Model instance is stopping; wait until resources are released';
+    else if (llm && view.error) title = 'Model is unavailable after a failure';
+    else if (llm) title = 'Load this local model to use it in a conversation';
+    return { llm, configured, view, ready:view.ready, canUse, title };
   }
   MP.tabs = m => ['info', 'load'].concat(MP.isLLM(m) ? ['inference'] : []);
   MP.tabKey = (scope, m) => String(scope || 'model') + ':' + String((m && m.id) || '');
@@ -196,16 +173,29 @@
 
   function loadHTML(m, mode) {
     const scope = mode === 'server' ? 'dev' : 'lib';
-    const loading = MP.isLoading(m) || (mode === 'server' && m.loading === true && !m.loaded);
-    const live = !loading && (mode === 'server' ? !!m.loaded : MP.isLive(m));
-    const configured = m.configured === true;
-    const stateText = live ? 'Loaded · parameters locked' : loading ? 'Loading · parameters locked' : 'Ready to load';
-    const detail = live ? 'This instance is resident. Its runtime parameters are fixed; eject it before editing load settings.' : loading ? 'This model is still starting. Wait for it to become ready or cancel it before editing load settings.' : configured ? 'This model is the configured default and can be loaded alongside other models.' : 'Open the load dialog to choose runtime options; loaded models stay resident.';
-    const actions = (live || loading ? '' : '<button type="button" class="mi-primary" data-mi-act="load">' + icon('sliders', 'sm') + '<span>Load Settings</span></button>') +
-      (mode === 'server' && live && AS.engine && AS.engine.managed ? '<button type="button" class="mi-secondary danger" data-mi-act="unload">Unload</button>' : '');
+    const v = runtimeView(m) || { phase:'absent', stopKind:'', errorReason:'', canCleanup:false, progress:AS.modelRuntime.progressView(null) };
+    let stateText, detail, glyph;
+    if (v.ready) {
+      stateText = 'Loaded · parameters locked'; glyph = 'check';
+      detail = 'This instance is resident. Its runtime parameters are fixed until it is ejected; only its own Eject/Cancel action can release it.';
+    } else if (v.loading) {
+      stateText = 'Loading · parameters locked'; glyph = 'refresh';
+      detail = v.progress.label + (v.progress.hasValue ? '。等待这个实例就绪或取消其加载后再修改运行参数。' : '。当前没有可验证的加载百分比，只显示真实阶段。');
+    } else if (v.stopping) {
+      stateText = v.stopKind === 'cancel' ? 'Cancelling load · not ready' : v.stopKind === 'cleanup' ? 'Cleaning failed instance · not ready' : 'Unloading · not ready'; glyph = 'refresh';
+      detail = '停止请求已被接受，正在等待自有进程树退出并确认端口释放；这不是加载中，也不能发送推理。';
+    } else if (v.error) {
+      stateText = v.canCleanup ? 'Cleanup pending · not usable' : 'Load failed · not usable'; glyph = 'alert';
+      detail = '实例处于失败状态' + (v.errorReason ? '（' + v.errorReason + '）' : '') + '；先按真实原因重试清理或移除，不能把它当已加载或可对话。';
+    } else {
+      stateText = m.configured === true ? 'Ready to load · configured default' : 'Ready to load'; glyph = 'cpu';
+      detail = m.configured === true ? '配置的默认模型尚未加载；可在其它已就绪模型继续使用时单独加载它。' : '打开该模型的加载设置；其他已加载模型保持常驻。';
+    }
+    // Lifecycle buttons are owned by the service card / quick picker only. Inspector is read-only.
+    const actions = v.absent ? '<button type="button" class="mi-primary" data-mi-act="load">' + icon('sliders', 'sm') + '<span>Load Settings</span></button>' : '';
     return '<div class="mi-pane" role="tabpanel" id="' + MP.id(scope, 'Pane', 'load') + '" aria-labelledby="' + MP.id(scope, 'Tab', 'load') + '">' +
-      '<section class="mi-section"><h3>' + icon('download', 'sm') + '<span>' + (live || loading ? 'Runtime' : 'Load Model') + '</span></h3>' +
-        '<div class="mi-state-card' + (live ? ' is-loaded' : '') + '"><span class="mi-state-ico">' + icon(live ? 'check' : loading ? 'refresh' : 'cpu', 'sm') + '</span><div><strong>' + stateText + '</strong><p>' + detail + '</p></div></div>' +
+      '<section class="mi-section"><h3>' + icon('download', 'sm') + '<span>' + (v.absent ? 'Load Model' : 'Runtime') + '</span></h3>' +
+        '<div class="mi-state-card' + (v.ready ? ' is-loaded' : '') + '" data-mi-phase="' + esc(v.phase) + '"><span class="mi-state-ico">' + icon(glyph, 'sm') + '</span><div><strong>' + esc(stateText) + '</strong><p>' + esc(detail) + '</p></div></div>' +
         '<dl class="mi-facts mi-load-facts"><div class="mi-fact"><dt>Format</dt><dd><span class="mi-value" title="' + esc(formatOf(m)) + '">' + esc(formatOf(m)) + '</span></dd></div><div class="mi-fact"><dt>Quantization</dt><dd><span class="mi-value" title="' + esc(String(m.quantization || '—')) + '">' + esc(String(m.quantization || '—')) + '</span></dd></div><div class="mi-fact"><dt>Size on disk</dt><dd><span class="mi-value">' + esc(formatBytes(m.size_bytes != null ? m.size_bytes : m.size)) + '</span></dd></div></dl>' +
         (actions ? '<div class="mi-pane-actions">' + actions + '</div>' : '') +
       '</section></div>';
@@ -213,16 +203,17 @@
 
   function inferenceHTML(m, mode) {
     const scope = mode === 'server' ? 'dev' : 'lib';
-    const s = useState(m);
-    let statusTitle = 'Chat is unavailable';
-    let statusDetail = 'This model type does not accept chat messages.';
-    if (s.llm && !s.canUse && !s.ready) { statusTitle = 'Not loaded'; statusDetail = 'Load this model first, then use it in a new conversation with your saved parameters.'; }
-    else if (s.llm && MP.isLoading(m)) { statusTitle = 'Loading · parameters locked'; statusDetail = 'Wait for this instance to become ready or cancel loading before changing its runtime options.'; }
-    else if (s.llm && !s.canUse && !MP.isLive(m)) { statusTitle = 'Not loaded'; statusDetail = 'Open Load Settings to start a managed engine instance for this model. Other loaded models stay available.'; }
-    else if (s.canUse) { statusTitle = 'Ready for conversation'; statusDetail = 'Open this model in a new conversation with your saved parameters.'; }
+    const s = useState(m), v = s.view;
+    let statusTitle, statusDetail;
+    if (!s.llm) { statusTitle = 'Chat is unavailable'; statusDetail = 'This model type does not accept chat messages.'; }
+    else if (v.ready) { statusTitle = 'Ready for conversation'; statusDetail = 'Open this loaded model in a new conversation with its saved parameters.'; }
+    else if (v.loading) { statusTitle = 'Loading model · chat not ready'; statusDetail = v.progress.label + '。这个实例尚不可发送消息，其他已就绪模型保持可用。'; }
+    else if (v.stopping) { statusTitle = v.stopKind === 'cancel' ? 'Cancelling load · chat unavailable' : 'Instance stopping · chat unavailable'; statusDetail = '正在等待该实例退出并释放资源，不会向它发送消息。'; }
+    else if (v.error) { statusTitle = v.canCleanup ? 'Cleanup pending · model unavailable' : 'Load failed · model unavailable'; statusDetail = '该实例处于失败状态' + (v.errorReason ? '（' + v.errorReason + '）' : '') + '；请到服务页处理这个实例。'; }
+    else { statusTitle = 'Not loaded'; statusDetail = 'Load this model first; other loaded models remain resident and usable.'; }
     return '<div class="mi-pane" role="tabpanel" id="' + MP.id(scope, 'Pane', 'inference') + '" aria-labelledby="' + MP.id(scope, 'Tab', 'inference') + '">' +
       '<section class="mi-section"><h3>' + icon('zap', 'sm') + '<span>Inference</span></h3>' +
-        '<div class="mi-state-card"><span class="mi-state-ico">' + icon('bot', 'sm') + '</span><div><strong>' + statusTitle + '</strong><p>' + statusDetail + '</p></div></div>' +
+        '<div class="mi-state-card" data-mi-phase="' + esc(v.phase) + '"><span class="mi-state-ico">' + icon('bot', 'sm') + '</span><div><strong>' + esc(statusTitle) + '</strong><p>' + esc(statusDetail) + '</p></div></div>' +
         '<div class="mi-pane-actions"><button type="button" class="mi-primary" data-mi-act="openchat" title="' + esc(s.title) + '"' + (s.canUse ? '' : ' disabled') + '>' + icon('play', 'sm') + '<span>Use in New Chat</span></button></div>' +
       '</section></div>';
   }

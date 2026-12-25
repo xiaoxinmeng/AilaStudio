@@ -564,35 +564,33 @@
   function serviceInstances() {
     const e = AS.engine || {}, raw = Array.isArray(e.instances) ? e.instances : [];
     const out = [], seen = Object.create(null);
-    function add(src) {
+    function add(src, managedDefault) {
       if (!src) return;
       const id = String(src.model_id || src.id || src.model_name || src.model || '').trim();
       if (!id || seen[id]) return;
-      const rawState = String(src.state || src.status || '').toLowerCase();
-      const ready = src.ready === true && (!rawState || rawState === 'ready');
-      const loading = !ready && (src.loading === true || ['loading', 'starting', 'initializing', 'warmup'].indexOf(rawState) >= 0);
-      const error = !ready && !loading && (['error', 'failed', 'timeout'].indexOf(rawState) >= 0 || !!src.error);
-      if (!ready && !loading && !error) return;
+      // One pure projection owns phase semantics for every page.
+      const v = AS.modelRuntime.view(id, { instances: [src], managed: e.managed !== false && managedDefault !== false, models: e.models || [] });
+      if (v.absent) return;
       const lib = libFor(id), meta = (e.models || []).find(m => m.id === id) || {};
       seen[id] = 1;
       out.push({
-        id: id, state: ready ? 'ready' : loading ? 'loading' : 'error', ready: ready, loading: loading, error: error,
-        progress: devProgressValue(src), managed: e.managed !== false && src.managed !== false,
+        id, state: v.phase, ready: v.ready, loading: v.loading, stopping: v.stopping, error: v.error,
+        progress: v.progress.hasValue ? v.progress.percent : null, progressView: v.progress,
+        stopKind: v.stopKind, managed: e.managed !== false && src.managed !== false,
         owned_by: src.owned_by || meta.owned_by || '', configured: src.configured != null ? !!src.configured : !!meta.configured,
         type: src.type || meta.type || '', kind: modelKind({ id: id, type: src.type || meta.type || '' }, lib),
         sizeBytes: lib && Number(lib.size_bytes) > 0 ? Number(lib.size_bytes) : 0, pid: src.pid || null, port: src.port || null,
-        detail: src.reason || src.error || src.message || ''
+        detail: src.reason || src.error || src.message || '', errorReason: v.errorReason
       });
     }
-    if (raw.length) { raw.forEach(add); return out; }
-    // Compatibility for an unmanaged upstream (or an older single-engine bridge)
-    // which only reports one top-level status and /v1/models entries.
+    if (raw.length) { raw.forEach(src => add(src, e.managed !== false)); return out; }
+    // Read-only unmanaged upstream compatibility. Never project this onto a managed unloaded model.
     if (e.ready) {
       const models = Array.isArray(e.models) && e.models.length ? e.models : (e.modelId ? [{ id: e.modelId, owned_by: 'local' }] : []);
-      models.forEach(m => add({ id: m.id, model_id: m.id, state: 'ready', ready: true, owned_by: m.owned_by, configured: m.configured, managed: e.managed === true }));
-    } else if (enginePhase() === 'loading' || enginePhase() === 'error') {
+      models.forEach(m => add({ id: m.id, model_id: m.id, state: 'ready', ready: true, owned_by: m.owned_by, configured: m.configured, managed: e.managed === true }, false));
+    } else if (['loading', 'stopping', 'error'].includes(enginePhase())) {
       const st = e.status || {};
-      add(Object.assign({}, st, { model_id: st.model_id || e.modelId, state: enginePhase(), managed: e.managed === true }));
+      add(Object.assign({}, st, { model_id: st.model_id || e.modelId, state: enginePhase(), managed: false }), false);
     }
     return out;
   }
@@ -612,11 +610,23 @@
     return type === 'Embedding' ? 'embd' : type === 'Drafter' ? 'draft' : 'llm';
   }
   function devStopButton(row) {
-    const stopping = !!dev.stopping[row.id], external = !row.managed;
-    const label = stopping ? (row.loading ? 'Cancelling…' : 'Stopping…') : (row.loading ? 'Cancel' : row.error ? 'Remove' : 'Eject');
-    const title = external ? '由外部上游服务管理，Aila Studio 不会停止它' : stopping ? '正在停止 ' + row.id : row.loading ? '取消加载并停止这个模型实例' : row.error ? '移除失败的模型实例并清理其进程' : '只卸载 ' + row.id + ' 并释放它的资源，其他模型保持加载';
-    const glyph = stopping ? 'refresh' : row.loading ? 'x' : row.error ? 'trash' : 'upload';
-    return '<button type="button" class="btn dev-eject' + (stopping ? ' is-busy' : '') + (row.loading ? ' dev-cancel-load' : '') + '" data-dev-unload="' + esc(row.id) + '" data-dev-stop-state="' + row.state + '" title="' + esc(title) + '" aria-label="' + esc(label + ' ' + row.id) + '"' + (external || stopping ? ' disabled' : '') + (stopping ? ' aria-busy="true"' : '') + '>' + icon(glyph, 'sm') + '<span>' + esc(label) + '</span></button>';
+    const pending = !!dev.stopping[row.id], external = !row.managed;
+    const busy = row.stopping || pending;
+    let label, title, glyph;
+    if (row.stopping) {
+      label = row.stopKind === 'cancel' ? 'Cancelling…' : row.stopKind === 'cleanup' ? 'Cleaning…' : 'Unloading…';
+      title = '已接受停止 ' + row.id + '，正在等待自有进程树退出并释放端口'; glyph = 'refresh';
+    } else if (pending) {
+      label = 'Submitting…'; title = '正在提交对这一实例的停止请求'; glyph = 'refresh';
+    } else if (row.loading) {
+      label = 'Cancel'; title = '只取消 ' + row.id + ' 的加载并释放其资源'; glyph = 'x';
+    } else if (row.error) {
+      label = row.errorReason === 'cleanup_failed' ? 'Retry cleanup' : 'Remove';
+      title = row.errorReason === 'cleanup_failed' ? '只重试清理 ' + row.id + ' 的失败实例' : '移除失败的 ' + row.id + ' 实例并确认资源退出'; glyph = 'trash';
+    } else {
+      label = 'Eject'; title = '只卸载 ' + row.id + ' 并释放它的资源，其他模型保持加载'; glyph = 'upload';
+    }
+    return '<button type="button" class="btn dev-eject' + (busy ? ' is-busy' : '') + (row.loading ? ' dev-cancel-load' : '') + (row.stopping ? ' dev-stopping-action' : '') + '" data-dev-unload="' + esc(row.id) + '" data-dev-stop-state="' + row.state + '" title="' + esc(title) + '" aria-label="' + esc(label + ' ' + row.id) + '"' + (external || busy ? ' disabled' : '') + (busy ? ' aria-busy="true"' : '') + '>' + icon(glyph, 'sm') + '<span>' + esc(label) + '</span></button>';
   }
   function modelRowHTML(row) {
     const sel = dev.selectedModel === row.id, managed = !!row.managed, kind = row.kind || 'llm';
@@ -628,21 +638,26 @@
           devStopButton(row) + (!managed ? '<span class="dev-lock" title="由外部上游服务管理" aria-hidden="true">' + icon('lock', 'sm') + '</span>' : '') +
         '</div></div></div>';
   }
-  function devProgressValue(e) {
-    const st = e && e.status && typeof e.status === 'object' ? e.status : (e || {});
-    const h = st.health || {}, raw = st.progress != null ? st.progress : st.loading_progress != null ? st.loading_progress : h.progress;
-    if (raw == null || raw === '') return null; const n = Number(raw); return isFinite(n) && n >= 0 ? Math.min(100, Math.round(n <= 1 ? n * 100 : n)) : null;
-  }
+  function devProgressValue(e) { return AS.modelRuntime.progressView(e && e.progress).percent; }
   function devSizeHTML(row) {
     return row.sizeBytes > 0 ? '<span class="dev-model-size"><span>Size</span><b>' + esc(devModelBytes(row.sizeBytes)) + '</b></span>' : '';
   }
   function loadingModelHTML(row) {
-    const pct = row.progress != null ? row.progress : devProgressValue(row);
     const id = String(row.id || '').trim();
-    return '<div class="dev-model dev-model-loading" role="status" aria-live="polite" data-dev-loading-model="' + esc(id) + '" data-dev-model-state="loading" title="' + esc(id) + (row.port ? ' · port ' + esc(row.port) : '') + '">' +
-      '<div class="dev-model-top"><span class="dev-loading-label">LOADING' + (pct != null ? ' ' + pct + '%' : '') + '</span><span class="dev-loading-spin" aria-hidden="true">' + icon('refresh') + '</span><span class="dev-model-chev">' + icon('chevronright', 'sm') + '</span></div>' +
-      (id ? '<div class="dev-model-bottom"><span class="dev-model-idbox"><span class="dev-kind-chip">' + esc(row.kind || 'llm') + '</span><code class="dev-model-name">' + esc(id) + '</code></span><div class="dev-model-actions">' + devSizeHTML(row) + devStopButton(row) + '</div></div>' : '') +
-      '<div class="dev-load-progress' + (pct == null ? ' is-indeterminate' : '') + '" role="progressbar" aria-label="加载 ' + esc(id || '模型') + ' 的进度" aria-valuemin="0" aria-valuemax="100"' + (pct != null ? ' aria-valuenow="' + pct + '"' : '') + '><i' + (pct != null ? ' style="width:' + pct + '%"' : '') + '></i></div></div>';
+    const pv = row.progressView || AS.modelRuntime.progressView(row.progress && row.progress.kind ? row.progress : null);
+    const bar = pv.hasValue
+      ? '<div class="dev-load-progress" role="progressbar" aria-label="加载 ' + esc(id || '模型') + '" aria-valuemin="' + pv.ariaMin + '" aria-valuemax="' + pv.ariaMax + '" aria-valuenow="' + pv.ariaNow + '" aria-valuetext="' + esc(pv.ariaText) + '"><i style="width:' + pv.percent + '%"></i></div>'
+      : '';
+    return '<div class="dev-model dev-model-loading" role="status" aria-live="polite" data-dev-loading-model="' + esc(id) + '" data-dev-model-state="loading" data-progress-kind="' + esc(pv.kind) + '" title="' + esc(id) + (row.port ? ' · port ' + esc(row.port) : '') + '">' +
+      '<div class="dev-model-top"><span class="dev-loading-label">LOADING · ' + esc(pv.label) + '</span><span class="dev-loading-spin" aria-hidden="true">' + icon('refresh') + '</span><span class="dev-model-chev">' + icon('chevronright', 'sm') + '</span></div>' +
+      (id ? '<div class="dev-model-bottom"><span class="dev-model-idbox"><span class="dev-kind-chip">' + esc(row.kind || 'llm') + '</span><code class="dev-model-name">' + esc(id) + '</code></span><div class="dev-model-actions">' + devSizeHTML(row) + devStopButton(row) + '</div></div>' : '') + bar + '</div>';
+  }
+  function stoppingModelHTML(row) {
+    const id = String(row.id || '').trim();
+    const label = row.stopKind === 'cancel' ? 'CANCELLING' : row.stopKind === 'cleanup' ? 'CLEANING' : 'UNLOADING';
+    return '<div class="dev-model dev-model-loading dev-model-stopping" role="status" aria-live="polite" data-dev-stopping-model="' + esc(id) + '" data-dev-model-state="stopping" data-dev-stop-kind="' + esc(row.stopKind || '') + '" title="' + esc(id) + (row.port ? ' · port ' + esc(row.port) : '') + '">' +
+      '<div class="dev-model-top"><span class="dev-stopping-label">' + label + '</span><span class="dev-model-chev">' + icon('chevronright', 'sm') + '</span></div>' +
+      '<div class="dev-model-bottom"><span class="dev-model-idbox"><span class="dev-kind-chip">' + esc(row.kind || 'llm') + '</span><code class="dev-model-name">' + esc(id) + '</code></span><div class="dev-model-actions">' + devSizeHTML(row) + devStopButton(row) + '</div></div></div>';
   }
   function errorModelHTML(row) {
     const id = String(row.id || '').trim(), detail = row.detail || '模型实例未能就绪，请查看服务日志后重试。';
@@ -657,15 +672,16 @@
     const e = AS.engine || {};
     const rows = serviceInstances();
     const anyLoading = rows.some(row => row.loading);
+    const anyStopping = rows.some(row => row.stopping);
     const loading = enginePhase() === 'loading';
     const errored = enginePhase() === 'error';
-    const detecting = !e.ready && !loading && !errored && !e.status && e.state === 'unknown';
-    let state = rows.some(row => row.ready) ? 'loaded' : anyLoading ? 'loading' : rows.length ? 'error' : e.ready ? 'ready-empty' : loading ? 'loading' : errored ? 'error' : detecting ? 'detecting' : 'empty';
+    const detecting = !e.ready && !loading && !errored && !e.status && e.state === 'unknown' && !rows.length;
+    let state = rows.some(row => row.ready) ? 'loaded' : anyLoading ? 'loading' : anyStopping ? 'stopping' : rows.length ? 'error' : e.ready ? 'ready-empty' : loading ? 'loading' : errored ? 'error' : detecting ? 'detecting' : 'empty';
     let extra = '';
     if (rows.length && AS.lib.loaded && !(AS.lib.models || []).length) extra = '<p class="dev-fine">本地模型目录扫描到 0 个条目；以上模型由已连接的上游服务提供。</p>';
     else if (!e.managed && e.ready) extra = '<p class="dev-fine">外接上游：模型由上游服务管理，Aila Studio 只读桥接，不会停止它。</p>';
     let content;
-    if (rows.length) content = '<div class="dev-loaded-list">' + rows.map(row => row.ready ? modelRowHTML(row) : row.loading ? loadingModelHTML(row) : errorModelHTML(row)).join('') + '</div>';
+    if (rows.length) content = '<div class="dev-loaded-list">' + rows.map(row => row.ready ? modelRowHTML(row) : row.loading ? loadingModelHTML(row) : row.stopping ? stoppingModelHTML(row) : errorModelHTML(row)).join('') + '</div>';
     else if (errored) content = '<div class="dev-loaded-empty dev-loaded-state" role="alert"><p class="dev-empty-main">模型未能加载</p><p class="dev-empty-sub">' + esc(e.error || (e.status && e.status.message) || '引擎启动失败，请查看服务日志。') + '</p><button class="btn outline sm" data-dev-action="refresh-engine">重新检查</button></div>';
     else if (detecting) content = '<div class="dev-loaded-empty dev-loaded-state" role="status"><p class="dev-empty-main">正在读取引擎状态…</p></div>';
     else if (e.ready) content = '<div class="dev-loaded-empty dev-loaded-state" role="status"><p class="dev-empty-main">引擎已就绪，尚未报告已加载模型。</p><p class="dev-empty-sub">模型加载完成后会自动显示在这里。</p></div>';
@@ -785,21 +801,22 @@
     const row = serviceInstances().find(r => r.id === id);
     if (!row) { AS.toast('模型 ' + id + ' 已不在运行', 'info', 2800); try { await AS.refreshEngine(true); } catch (_) {} return false; }
     if (!row.managed) { AS.toast('外部上游引擎由其自身服务管理；卸载只对受管引擎生效', 'warn', 3600); return false; }
-    if (dev.stopping[id]) return false;
+    if (row.stopping || dev.stopping[id]) return false;
     if (row.ready) {
-      if (!await AS.confirm('卸载模型', '只停止由 Aila Studio 启动的“' + id + '”实例并释放它的显存；其他已加载模型会继续保持加载。', '卸载')) return false;
+      if (!await AS.confirm('卸载模型 ' + id, '只停止由 Aila Studio 启动的“' + id + '”实例并释放它的端口/资源；其他已加载模型会继续保持加载。', '卸载')) return false;
       if (dev.stopping[id]) return false;
     }
+    // pendingCommands is interaction-level only: anti-double-click until the backend ACK.
     dev.stopping[id] = true;
     if (state.view === 'server') AS.renderServer();
     let success = false;
     try {
       const result = await AS.api('/api/engine/stop', { method: 'POST', body: { model_id: id } });
-      if (result && result.ok === false) throw new Error(result.message || '引擎进程仍在退出');
+      if (result && result.ok === false && result.state !== 'stopping') throw new Error(result.message || '停止请求未被接受');
       success = true;
-      AS.toast(row.loading ? '已取消加载 ' + id + '，其他已加载模型保持不变' : row.error ? '已移除失败实例 ' + id : '已卸载 ' + id + '，其他已加载模型保持不变', 'ok', 3400);
+      AS.toast(row.loading ? '正在取消加载 ' + id + '…' : row.error ? '正在清理失败实例 ' + id + '…' : '正在卸载 ' + id + '…', 'info', 2600);
     } catch (e) {
-      AS.toast((row.loading ? '取消加载失败：' : '卸载失败：') + ((e && e.message) || e), 'error', 5500);
+      AS.toast((row.loading ? '取消请求提交失败：' : '卸载请求提交失败：') + ((e && e.message) || e), 'error', 4800);
     } finally {
       delete dev.stopping[id];
       try { await AS.refreshEngine(true); } catch (_) {}

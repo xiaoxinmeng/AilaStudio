@@ -9,7 +9,7 @@
       heading: "Runtime Settings", loading: "正在读取运行时设置…", loadFailed: "读取运行时设置失败：{error}", retry: "重试",
       protocol: "使用 Aila 引擎协议", protocolDesc: "启用 Aila 原生引擎管理协议，让 Aila Studio 启动、停止和管理已配置的 Aila 引擎。",
       log: "Aila 引擎日志级别", logDesc: "控制 Aila 引擎写入日志的详细程度，重新加载模型后生效。", logNeedsProtocol: "启用 Aila 引擎协议后可配置。",
-      info: "Info（默认）", verbose: "Verbose", debug: "Debug", warning: "Warning", error: "Error",
+      info: "信息（默认）", verbose: "详细", debug: "调试", warning: "警告", error: "错误",
       channel: "Aila 引擎更新通道", channelDesc: "选择 Aila 引擎与官方运行时扩展包的更新通道。", stable: "稳定版", beta: "预发布版（Beta）",
       auto: "自动更新选中的 Aila 引擎", autoDesc: "检查更新时自动下载、校验并切换官方新版本；正在使用的模型不会被打断。",
       saving: "正在保存运行时设置…", errorPrefix: "保存失败：{error}",

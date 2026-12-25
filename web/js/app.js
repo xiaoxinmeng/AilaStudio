@@ -9,7 +9,9 @@
   let engineRefreshSeq = 0, latestEngineRefresh = null, modelFetchSeq = 0;
   state.view = ['chat', 'server', 'library', 'discover'].includes(state.ui.view) ? state.ui.view : 'chat';
   state.ui.view = state.view;
-  state.serverPage = (!state.serverPage || state.serverPage === 'developer-overview') ? 'overview' : state.serverPage;
+  // The top-level Service page is the operational Loaded Models view. Developer Docs
+  // overview is reachable from its sidebar but is not the default / legacy landing state.
+  state.serverPage = (!state.serverPage || state.serverPage === 'developer-overview' || state.serverPage === 'overview') ? 'local' : state.serverPage;
   state.ui.serverPage = state.serverPage;
   // Legacy persisted mirror; model availability is owned by AS.engine.models.
   delete state.models;
@@ -17,6 +19,7 @@
   /* ---------- shell ---------- */
   AS.showView = function (view) {
     if (!['chat', 'server', 'library', 'discover'].includes(view)) view = 'chat';
+    if (view === 'server' && AS.engine && Array.isArray(AS.engine.instances) && AS.engine.instances.length && (state.serverPage === 'overview' || state.ui.serverPage === 'overview')) { state.serverPage = 'local'; state.ui.serverPage = 'local'; }
     state.view = view; state.ui.view = view; AS.save();
     document.body.dataset.view = view;
     $$('#topTabs .tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));

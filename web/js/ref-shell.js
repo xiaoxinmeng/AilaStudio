@@ -89,8 +89,21 @@
   };
 
   /* ---------- view title / toolbar context ---------- */
+  let topTabsAnimated = false;
+  function syncTopTabIndicator() {
+    const bar = document.getElementById('topTabs'); if (!bar) return;
+    let ind = bar.querySelector(':scope > .top-tabs-indicator');
+    if (!ind) { ind = document.createElement('span'); ind.className = 'top-tabs-indicator'; ind.setAttribute('aria-hidden', 'true'); bar.appendChild(ind); }
+    const active = bar.querySelector('.tab.active'); if (!active) { ind.classList.remove('is-ready'); return; }
+    ind.style.width = active.offsetWidth + 'px';
+    ind.style.height = active.offsetHeight + 'px';
+    ind.style.transform = 'translate3d(' + active.offsetLeft + 'px,' + active.offsetTop + 'px,0)';
+    ind.classList.add('is-ready');
+    if (!topTabsAnimated) { topTabsAnimated = true; requestAnimationFrame(function () { requestAnimationFrame(function () { ind.classList.add('is-animating'); }); }); }
+  }
   function syncToolbar() {
     const view = document.body.dataset.view || 'chat';
+    syncTopTabIndicator();
     syncRightSidebarToggle();
     placeRightDockToggle();
     const title = document.getElementById('shellViewTitle');
@@ -111,6 +124,7 @@
   function restructureToolbar() {
     const bar = document.getElementById('toolbar');
     if (!bar || bar.querySelector('.toolbar-center')) return;
+    syncTopTabIndicator();
     const center = document.createElement('div'); center.className = 'toolbar-center';
     const title = document.createElement('div'); title.className = 'tb-view-title'; title.id = 'shellViewTitle';
     const picker = document.getElementById('modelPicker');
@@ -494,6 +508,8 @@
     bindUpdate();
     if (AS.settings && AS.settings.update == null) loadUpdateConfig();
     observeView();
+    syncTopTabIndicator();
+    window.addEventListener('resize', syncTopTabIndicator);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 0));
   else setTimeout(boot, 0);

@@ -54,12 +54,17 @@ body.sidebar-hidden #toolbar .toolbar-toggle .icon,
 #toolbar .toolbar-right .right-dock-toggle[aria-expanded="false"] .icon,
 #toolbar .toolbar-right #rightSidebarToggle[aria-pressed="false"] .icon{transform:none}
 body:not([data-view="chat"]) #rightSidebarToggle{display:none}
-#topTabs{display:flex;align-items:center;gap:1px;height:30px;padding:2px;border-radius:10px;background:var(--shell-nav)}
-#topTabs .tab{height:26px;padding:0 13px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--shell-nav-ink);gap:0}
+#topTabs{position:relative;isolation:isolate;display:flex;align-items:center;gap:1px;height:30px;padding:2px;border-radius:10px;background:var(--shell-nav)}
+#topTabs .tab{position:relative;z-index:1;height:26px;padding:0 13px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--shell-nav-ink);gap:0;background:transparent!important;box-shadow:none!important;transition:color var(--motion-fast) var(--ease-out)!important}
 #topTabs .tab:hover{color:var(--shell-text)}
-#topTabs .tab.active{background:var(--surface-raised);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.05)}
+#topTabs .tab.active{background:transparent!important;color:var(--text);box-shadow:none!important}
+#topTabs .top-tabs-indicator{position:absolute;left:0;top:0;z-index:0;width:0;height:26px;border-radius:8px;background:var(--surface-raised);box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.05);opacity:0;pointer-events:none;will-change:transform,width}
+#topTabs .top-tabs-indicator.is-ready{opacity:1}
+#topTabs .top-tabs-indicator.is-animating{transition:transform var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out),opacity var(--motion-fast) var(--ease-out),background-color var(--motion-fast) var(--ease-out),box-shadow var(--motion-fast) var(--ease-out)}
 /* Dark has no white raised contrast; use the same filled-blue selection as other active navigation. */
-html[data-theme="dark"] #topTabs .tab.active{background:var(--accent-fill);color:var(--text-on-accent);box-shadow:var(--shadow-control)}
+html[data-theme="dark"] #topTabs .tab.active{background:transparent!important;color:var(--text-on-accent);box-shadow:none!important}
+html[data-theme="dark"] #topTabs .top-tabs-indicator{background:var(--accent-fill);box-shadow:var(--shadow-control)}
+@media (prefers-reduced-motion:reduce){#topTabs .top-tabs-indicator.is-animating{transition:none}}
 #topTabs .tab-ico{display:none!important}
 
 /* centered contextual slot: model picker (chat) or view title */

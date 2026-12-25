@@ -13,7 +13,9 @@
   const prevPaintLogs = AS.paintLogs;
 
   // The shared shell turns the old default id into 'overview'; Local Server is the real default.
-  if (state.serverPage === 'developer-overview') { state.serverPage = 'local'; state.ui.serverPage = 'local'; }
+  // Service top-level opens the operational Loaded Models page; a legacy persisted
+  // docs 'overview' must not hide real ready/loading instances on restart.
+  if (state.serverPage === 'developer-overview' || state.serverPage === 'overview' || state.ui.serverPage === 'overview') { state.serverPage = 'local'; state.ui.serverPage = 'local'; }
 
   const dev = {
     selectedModel: '',

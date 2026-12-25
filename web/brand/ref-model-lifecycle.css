@@ -32,6 +32,10 @@
 #modelPicker:focus-visible,
 #modelPicker:active {
   position: relative !important;
+  /* Legacy .model-picker used absolute + left:50%; once positioned relative for the
+     progress containing block those offsets must be neutralised or the whole pill
+     shifts right by half its width and down by 6px. */
+  left: 0 !important; right: auto !important; top: auto !important; bottom: auto !important;
   transform: none !important;
   translate: none !important;
   scale: none !important;

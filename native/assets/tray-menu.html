@@ -40,8 +40,8 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--surfa
 button{font:inherit;color:inherit}
 .shell{width:100%;height:100%;padding:8px;display:flex;flex-direction:column;background:var(--surface);border-radius:16px;overflow:hidden;opacity:1;transform:none}
 /* Content stays fully opaque from the very first frame: movement only, never a white blank fade. */
-.shell.is-entering{animation:tray-enter .12s cubic-bezier(.2,.8,.2,1) both}
-.shell.is-leaving{animation:tray-leave .09s cubic-bezier(.4,0,1,1) both;pointer-events:none}
+.shell.is-entering{animation:tray-enter .16s cubic-bezier(.2,.8,.2,1) both}
+.shell.is-leaving{animation:tray-leave .12s cubic-bezier(.4,0,1,1) both;pointer-events:none}
 @keyframes tray-enter{from{opacity:1;transform:translateY(var(--tray-enter-y,6px))}to{opacity:1;transform:translateY(0)}}
 @keyframes tray-leave{from{opacity:1;transform:translateY(0)}to{opacity:1;transform:translateY(var(--tray-leave-y,4px))}}
 .brand{display:flex;align-items:baseline;gap:7px;padding:3px 9px 5px;background:var(--surface)}

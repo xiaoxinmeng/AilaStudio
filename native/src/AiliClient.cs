@@ -392,6 +392,7 @@ namespace AiliNative
         private string _trayMenuStateJson = "{}";
         private bool _trayPopupOpening;
         private DateTime _trayPopupClosedAt = DateTime.MinValue;
+        private readonly System.Diagnostics.Stopwatch _trayOpenWatch = new System.Diagnostics.Stopwatch();
         private Process _python;
         private bool _ownsServer;
         private IntPtr _mutex = IntPtr.Zero;
@@ -1093,6 +1094,7 @@ namespace AiliNative
             if ((DateTime.UtcNow - _trayPopupClosedAt).TotalMilliseconds < 180) return;
             if (_trayPopup != null && !_trayPopup.IsDisposed && _trayPopup.Visible) { CloseTrayPopup(); return; }
             if (_trayPopupOpening) return;
+            _trayOpenWatch.Restart();
             var ignored = OpenTrayPopupAsync();
         }
 
@@ -1137,7 +1139,7 @@ namespace AiliNative
                 int enterOffset = popup.Top < Cursor.Position.Y ? 8 : -8;
                 Point resting = popup.Location;
                 popup.ShowAnimated(resting, enterOffset);
-                _log.Write("tray menu shown reused=" + reused.ToString() + " animated=true bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
+                _log.Write("tray menu shown reused=" + reused.ToString() + " animated=true responseMs=" + _trayOpenWatch.Elapsed.TotalMilliseconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
                 await refresh;
             }
             catch (Exception ex)

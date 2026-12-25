@@ -35,6 +35,7 @@ namespace AiliNative
         private readonly System.Threading.Tasks.TaskCompletionSource<bool> _readySource = new System.Threading.Tasks.TaskCompletionSource<bool>();
         private Timer _outsideTimer;
         private bool _outsideArmed;
+        private bool _dwmRounded;
 
         public bool IsHiding { get { return _hiding; } }
         public bool IsReady { get { return _ready; } }
@@ -268,7 +269,8 @@ namespace AiliNative
             ApplyRoundedRegion();
             try
             {
-                int pref = 2; // DWMWCP_ROUND: keep DWM chrome consistent with the native Region.
+                _dwmRounded = Environment.OSVersion.Version.Build >= 22000;
+                int pref = 2; // DWMWCP_ROUND: antialiased native rounding on Windows 11.
                 NativeMethods.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
                 Color edge = BackColor;
                 int border = edge.R | (edge.G << 8) | (edge.B << 16); // COLORREF, same as the flyout surface.
@@ -293,6 +295,9 @@ namespace AiliNative
             try
             {
                 if (Width < 8 || Height < 8) return;
+                // On Win11 the DWM rounded region is antialiased. Combining it with a hard GDI
+                // window Region leaves dark staircase slivers between the two curves.
+                if (_dwmRounded) { Region previous = Region; Region = null; if (previous != null) previous.Dispose(); return; }
                 float scale = DeviceDpi / 96f;
                 float radius = 16f * scale;
                 float d = radius * 2f;

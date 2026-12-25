@@ -460,7 +460,7 @@ namespace AiliNative
             _trayTimer.Start();
             FormClosing += OnFormClosing;
             Resize += delegate(object s, EventArgs e) { NotifyWindowState(); };
-            Shown += delegate(object s, EventArgs e) { BeginInvoke(new Action(delegate { var ignored = BootAsync(); })); };
+            Shown += delegate(object s, EventArgs e) { var ignoredTrayWarm = WarmTrayPopupAsync(); BeginInvoke(new Action(delegate { var ignored = BootAsync(); })); };
         }
 
         private string MutexName()

@@ -945,7 +945,7 @@
     bindCommon(main);
     const cp = $('#devCopyDocPath', main); if (cp) cp.onclick = () => AS.copy(d.path || origin(), '已复制');
     const ce = $('#devCopyDocExample', main); if (ce) ce.onclick = () => AS.copy(d.example ? d.example() : '', '已复制请求示例');
-    $('#rightSidebar [data-dev-related]').forEach(b => b.onclick = () => goPage(b.dataset.devRelated));
+    $$('[data-dev-related]', $('#rightSidebar') || document).forEach(b => b.onclick = () => goPage(b.dataset.devRelated));
     paintDevLogs(); watchAsideEntry();
   }
 

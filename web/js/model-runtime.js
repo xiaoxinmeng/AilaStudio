@@ -1,12 +1,15 @@
-/* Aila Studio · shared, pure model-instance projection. No DOM or writes here. */
+/* Aila Studio · shared model-instance projection and command transport. Projection has no DOM or writes. */
 (function (root, factory) {
-  var api = factory();
+  // Pass the host into the factory. A sibling function expression does not
+  // capture the wrapper's parameters, so referencing root inside it would fail
+  // in browsers even though explicit-snapshot Node tests still pass.
+  var api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) {
     root.AilaModelRuntime = api;
     if (root.AS) root.AS.modelRuntime = api;
   }
-})(typeof window !== 'undefined' ? window : null, function () {
+})(typeof window !== 'undefined' ? window : null, function (root) {
   'use strict';
   var STAGE_LABELS = {
     starting: '正在启动推理进程',

@@ -17,7 +17,7 @@
 ## 运行边界
 
 - 发布包包含前端、后端和便携 Python；不包含推理引擎、模型权重或 Git。外接模式读取已运行上游的状态/模型，不管理其进程；加载/卸载只对受管引擎可用，外接模式下的请求会得到 409 `engine_not_managed`，界面不伪装成功。
-- 按模型加载配置由后端原子保存到 `data/model-load-configs.json`。手动加载勾选 “Remember settings” 时保存该模型的上下文、CPU 线程、投机解码、KV 选项，以及 `advanced` 中可执行的 backend/worker/kv-type/prefill/sessions/decode-batch/PLE/env；未勾选时只通过本次 `load_config` 生效，不改全局设置。受管引擎下次启动消费这些值并映射为实际 Aila CLI 参数，外接引擎不消费。受管模式下外部 DSH 对话请求所指定的模型尚未加载时，会自动启动该模型、等待就绪再转发；`/v1/models` 会列出已配置但未加载的模型。其余仅展示的 mmap、Reasoning Budget 等占位仍只保存在前端。聊天请求转发采样字段；结构化输出是系统提示加本地校验。
+- 按模型加载配置由后端原子保存到 `data/model-load-configs.json`；多个后端实例通过同目录锁文件串行化读写，写入前重读最新快照，落盘成功后才更新内存，写入失败保持磁盘旧状态。手动加载勾选 “Remember settings” 时保存该模型的上下文、CPU 线程、投机解码、KV 选项，以及 `advanced` 中可执行的 backend/worker/kv-type/prefill/sessions/decode-batch/PLE/env；未勾选时只通过本次 `load_config` 生效，不改全局设置。受管引擎下次启动消费这些值并映射为实际 Aila CLI 参数，外接引擎不消费。受管模式下外部 DSH 对话请求所指定的模型尚未加载时，会自动启动该模型、等待就绪再转发；`/v1/models` 会列出已配置但未加载的模型。其余仅展示的 mmap、Reasoning Budget 等占位仍只保存在前端。聊天请求转发采样字段；结构化输出是系统提示加本地校验。
 - 聊天既有真实回环测试替身验证保留；2026-12-26 另在真实 AilaServer + GPU 上验证了外部 DSH 传输层请求从零实例触发 Qwen 冷加载、按保存的 CLI/env 参数就绪、返回真实 thinking tokens，以及热请求复用同一进程。隔离测试覆盖模型参数隔离、并发单飞、流式心跳和取消；显存用量估算未单独验收。
 - Discover 使用 Hugging Face 公共元数据与 README；文件下载是真实后台队列，支持进度、暂停/续传、取消、失败重试、原子发布及持久化。仅允许白名单 Hugging Face 域名，遵守 Windows/环境代理配置；受门控仓库需登录，不在本次下载器支持范围。
 - Aila 官方运行环境由运行环境页独立下载、校验并解压安装。官方 GitHub 资产链路失败时可回退到 `AILA_RUNTIME_MIRRORS` 配置的传输镜像（默认 `https://gh-proxy.com/`，空值关闭）；镜像字节须匹配官方 Release SHA-256，安装前校验服务程序、推理/共享 DLL 与嵌套的 `aila_runtime/AilaWorker.exe`。

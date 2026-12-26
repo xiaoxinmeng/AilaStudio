@@ -11,7 +11,14 @@ import os
 import re
 import tempfile
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 VERSION = 1
 BASIC_KEYS = ("context_length", "cpu_threads", "speculative_mode", "mtp_max_context", "dflash2_quant", "dflash2_gpu_codebooks", "kv_cache_gpu")
@@ -22,6 +29,17 @@ TOKEN = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
 class ModelLoadConfigError(ValueError):
     pass
+
+
+_PROCESS_LOCKS = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock_for(path):
+    """Serialize every store object for one file inside this process."""
+    key = os.path.normcase(os.path.abspath(str(path)))
+    with _PROCESS_LOCKS_GUARD:
+        return _PROCESS_LOCKS.setdefault(key, threading.RLock())
 
 
 def _integer(value, name, minimum, maximum):
@@ -111,16 +129,29 @@ def from_global(settings):
 
 
 class ModelLoadConfigStore:
+    """File-backed profiles shared safely by independently running backends.
+
+    The in-process lock serializes threads and store objects.  The sidecar
+    file lock covers read-modify-write operations across backend processes;
+    every mutation starts from the latest on-disk snapshot and only commits
+    its in-memory snapshot after the atomic replace succeeds.
+    """
+    LOCK_TIMEOUT_SECONDS = 15.0
+
     def __init__(self, path):
         self.path = Path(path)
-        self._lock = threading.RLock()
+        self._lock = _process_lock_for(self.path)
         self.models = {}
         self.load_error = None
         self._load()
 
-    def _load(self):
+    def _read_validated(self):
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        try:
+            raw = json.loads(text)
             if not isinstance(raw, dict) or raw.get("version") != VERSION or not isinstance(raw.get("models"), dict):
                 raise ModelLoadConfigError("unsupported model load profile file")
             checked = {}
@@ -128,16 +159,85 @@ class ModelLoadConfigStore:
                 if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160:
                     raise ModelLoadConfigError("invalid model id in profile file")
                 checked[model_id] = validate(profile)
-            self.models = checked
-        except FileNotFoundError:
-            self.models = {}
-        except (OSError, ValueError) as exc:
-            self.load_error = str(exc)
-            self.models = {}
+            return checked
+        except ValueError as exc:
+            raise ModelLoadConfigError(str(exc)) from exc
 
-    def _save_locked(self):
+    def _load(self):
+        try:
+            checked = self._read_validated()
+        except (OSError, ValueError) as exc:
+            self.load_error = str(exc) or type(exc).__name__
+            self.models = {}
+        else:
+            self.models = checked
+            self.load_error = None
+
+    @contextmanager
+    def _file_lock(self):
+        """Exclusive inter-process lock using a never-replaced sidecar file."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        raw = json.dumps({"version": VERSION, "models": self.models}, ensure_ascii=False, indent=2) + "\n"
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        locked = False
+        try:
+            if os.name == "nt":
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                deadline = time.monotonic() + self.LOCK_TIMEOUT_SECONDS
+                while True:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise OSError("timed out waiting for profile file lock: " + str(lock_path)) from exc
+                        time.sleep(0.01)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            try:
+                if locked:
+                    if os.name == "nt":
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def _refresh_locked(self):
+        """Make memory follow the latest committed file; report read health."""
+        try:
+            checked = self._read_validated()
+        except (OSError, ValueError) as exc:
+            self.load_error = str(exc) or type(exc).__name__
+            self.models = {}
+            return False
+        self.models = checked
+        self.load_error = None
+        return True
+
+    def _read_for_write_locked(self):
+        try:
+            checked = self._read_validated()
+        except (OSError, ValueError) as exc:
+            message = str(exc) or type(exc).__name__
+            self.load_error = message
+            self.models = {}
+            raise ModelLoadConfigError("existing profile file is unreadable; repair or remove it before saving: " + message) from exc
+        self.models = checked
+        self.load_error = None
+        return checked
+
+    def _save_locked(self, models=None):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = self.models if models is None else models
+        raw = json.dumps({"version": VERSION, "models": snapshot}, ensure_ascii=False, indent=2) + "\n"
         fd, temp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
@@ -148,17 +248,21 @@ class ModelLoadConfigStore:
         finally:
             try:
                 os.unlink(temp)
-            except FileNotFoundError:
+            except OSError:
                 pass
 
     def saved(self, model_id):
         with self._lock:
-            value = self.models.get(str(model_id))
-            return copy.deepcopy(value) if value is not None else None
+            with self._file_lock():
+                if not self._refresh_locked():
+                    return None
+                value = self.models.get(str(model_id))
+                return copy.deepcopy(value) if value is not None else None
 
     def ids(self):
         with self._lock:
-            return sorted(self.models)
+            with self._file_lock():
+                return sorted(self.models) if self._refresh_locked() else []
 
     def effective(self, model_id, settings):
         value = self.saved(model_id)
@@ -171,16 +275,24 @@ class ModelLoadConfigStore:
         if not model_id or len(model_id) > 160:
             raise ModelLoadConfigError("model_id must be a non-empty string of at most 160 characters")
         with self._lock:
-            if self.load_error:
-                raise ModelLoadConfigError("existing profile file is unreadable; repair or remove it before saving: " + self.load_error)
-            merged = validate(patch, self.models.get(model_id, {}))
-            self.models[model_id] = merged
-            self._save_locked()
-            return copy.deepcopy(merged)
+            with self._file_lock():
+                current = self._read_for_write_locked()
+                merged = validate(patch, current.get(model_id, {}))
+                updated = dict(current)
+                updated[model_id] = merged
+                self._save_locked(updated)
+                self.models = updated
+                return copy.deepcopy(merged)
 
     def remove(self, model_id):
         with self._lock:
-            removed = self.models.pop(str(model_id), None)
-            if removed is not None:
-                self._save_locked()
-            return removed is not None
+            with self._file_lock():
+                current = self._read_for_write_locked()
+                model_id = str(model_id)
+                if model_id not in current:
+                    return False
+                updated = dict(current)
+                updated.pop(model_id)
+                self._save_locked(updated)
+                self.models = updated
+                return True

@@ -796,7 +796,12 @@ class AppState:
 
     def remove_model_load_config(self, model_id):
         model_id = str(model_id).strip()
-        removed = self.model_loads.remove(model_id)
+        try:
+            removed = self.model_loads.remove(model_id)
+        except model_load_configs.ModelLoadConfigError as exc:
+            raise ApiError(400, "invalid_load_config", str(exc))
+        except OSError as exc:
+            raise ApiError(500, "load_config_write_failed", str(exc))
         if not removed:
             raise ApiError(404, "load_config_not_found", "no saved load profile for: " + model_id)
         self.log("Removed saved load profile: %s" % model_id)

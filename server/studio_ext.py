@@ -122,7 +122,7 @@ class GitUpdater:
             head = head.strip()
             updated = head != old
             changed = (int(cnt.strip() or '0') if code == 0 else None) if updated else 0
-            return {'ok': True, 'updated': updated, 'changed': changed, 'previous': old[:12], 'current': head[:12], 'branch': branch, 'message': ('已通过 git fetch + fast-forward 拉取更新，刷新界面后生效；更新后端时请重启应用' if updated else '已是最新提交，无需拉取')}
+            return {'ok': True, 'updated': updated, 'changed': changed, 'previous': old[:12], 'current': head[:12], 'branch': branch, 'message': ('已通过 git fetch + fast-forward 拉取更新到更新目录；更新器不部署当前安装，部署并重启后生效' if updated else '已是最新提交，无需拉取')}
 
 def system_info():
     info = {'ok': True, 'cpu_name': '', 'gpu_name': '', 'gpu_vendor': '', 'cores': os.cpu_count() or 0, 'memory_total': 0, 'memory_available': 0, 'cpu_usage': 0.0, 'vram_total': 0, 'arch': os.environ.get('PROCESSOR_ARCHITECTURE','x64')}

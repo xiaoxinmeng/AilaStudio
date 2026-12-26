@@ -7,7 +7,7 @@
 - `GET /api/health`、`GET /api/version` → 名称 `Aila Studio`、版本 `0.3.2` 与运行信息。
 - `GET /api/engine/status`、`GET /api/system`、`GET /api/server/logs?after=N` → 上游/资源/日志；外接进程只读查询，不接管、终止或伪造加载。`POST /api/engine/start|stop|wait` 仅在受管模式可用，否则 409。受管快照带单调 `revision`，实例带 `generation`、`state`、`stop_kind` 与 `progress`（`measured` / `stages` / `unknown`；未知不伪造百分比）。`stop` 先把目标原子标为 `stopping` 并返回 202/新 revision，再在后台确认自有进程树退出及端口关闭；同一代次重复 stop 幂等。`wait` 到观察时限返回 504 但不改写仍在加载的实例。`stopping` 中或仍有资源的失败实例拒绝 start（409 `engine_stopping` / `engine_cleanup_required`）。
 - `GET /api/settings`、`PUT /api/settings` → 模型与采样默认值及本机偏好；无效值 400。
-- `GET /api/model-load-configs` → 已保存的按模型加载配置；`GET|PUT|DELETE /api/model-load-configs/<model_id>` → 读取（无保存项时标明 `global-fallback`）、合并校验并原子保存、删除。配置键包括 `context_length`、`cpu_threads`、`speculative_mode`、`mtp_max_context`、`dflash2_quant`、`dflash2_gpu_codebooks`、`kv_cache_gpu` 和可选 `advanced`（`backend`、`worker`、`kv_type`、`prefill_chunk_size`、`sessions`、`decode_batch_size`、`ple_host_ram`、`env`）。`POST /api/engine/start` 可附 `load_config` 作为本次启动的覆盖快照，不落盘。
+- `GET /api/model-load-configs` → 已保存的按模型加载配置；`GET|PUT|DELETE /api/model-load-configs/<model_id>` → 读取（无保存项时标明 `global-fallback`）、合并校验并原子保存、删除。配置键包括 `context_length`、`cpu_threads`、`speculative_mode`、`mtp_max_context`、`dflash2_quant`、`dflash2_gpu_codebooks`、`kv_cache_gpu` 和可选 `advanced`（`backend`、`worker`、`kv_type`、`prefill_chunk_size`、`sessions`、`decode_batch_size`、`ple_host_ram`、`env`）。`POST /api/engine/start` 可附 `load_config` 作为本次启动的覆盖快照，不落盘。多个后端共享同一配置文件时，读写通过数据目录中的 `.lock` 侧车文件串行化；每次写入从磁盘最新快照合并，落盘成功后才更新内存，失败时保留磁盘旧状态。
 - **按需加载**：受管模式下外部 `POST /v1/chat/completions`（或 `/api/chat/completions`）请求的模型尚未加载时，代理先启动该模型，等待原生健康就绪，再转发原始请求。启动读取该模型保存的配置；流式请求立即返回 SSE 响应头并用标准注释心跳维持连接，就绪前不产生模型 token；并发冷请求共用同一实例，不串用其他模型配置。空闲模型保持驻留，由 `/api/engine/stop` 释放。`GET /v1/models` 也列出已保存但尚未加载的本机模型，带 `loaded:false`。
 - “Remember settings”在手动加载面板勾选时保存该模型配置；不勾选则经 `load_config` 一次性覆盖，不改后端全局设置或其他模型回退值。
 - `POST /api/server/toggle`，`{enabled:boolean}` → 禁用后 `/v1/` 与对话端点返回 503，重新开启恢复。
@@ -39,6 +39,6 @@
 
 - `GET /api/mcp/config` → 读取 `DATA_DIR/mcp.json`；不存在时 `{ok:true,exists:false,content:""}`。`PUT /api/mcp/config`，`{content:"<UTF-8 JSON 文本>"}` → 校验非空、≤2 MiB、顶层对象、`mcpServers` 为对象且每项 `command` 为非空字符串，临时文件落盘后原子替换。错误为 400 `mcp_config_invalid` 或 500 `mcp_config_write_failed`。
 - MCP 路由是配置文件编辑和持久化契约；本版本不加载或执行 MCP 工具。
-- `GET/POST /api/update/config`、`POST /api/update/check|apply` → Git 工作副本检查与更新；默认拒绝脏工作区（已跟踪文件有未提交修改）并保留本地改动，不部署、不重启。`/api/update/apply` 可传 `{"force": true}` 跳过脏工作区检查后继续 `git fetch` + `merge --ff-only`：与本地修改不冲突时更新成功并保留修改，冲突仍失败且不改动 HEAD；`check` 对本地领先远端的副本不再报可更新，`apply` 返回 `updated:false` 与本地实际 `current`。
+- `GET/POST /api/update/config`、`POST /api/update/check|apply` → Git 工作副本检查与更新；默认拒绝脏工作区（已跟踪文件有未提交修改）并保留本地改动，不部署、不重启。`/api/update/apply` 可传 `{"force": true}` 跳过脏工作区检查后继续 `git fetch` + `merge --ff-only`：与本地修改不冲突时更新成功并保留修改，冲突仍失败且不改动 HEAD；`check` 对本地领先远端的副本不再报可更新，`apply` 返回 `updated:false` 与本地实际 `current`。成功响应的 `message` 明确说明提交只写入更新目录；刷新界面不会自动部署独立副本，运行安装需另行部署并重启。
 
 `server/openapi.json` 提供版本与核心路由摘要；新增下载与 MCP 路由以本文和实现为准。认证 token 仅用于本机壳与后端启动关联。

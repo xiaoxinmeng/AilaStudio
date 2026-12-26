@@ -1,0 +1,123 @@
+/* One persistent right dock for Chat / Server / Library. Width belongs to the shell,
+   never to a page-local aside. Switching owners animates only the pane contents, just like left. */
+:root { --right-dock-w: 280px; }
+@media (max-width:1100px) { :root { --right-dock-w: 260px; } }
+@media (max-width:900px) { :root { --right-dock-w: 250px; } }
+
+body[data-view="chat"] .workspace,
+body[data-view="server"] .workspace,
+body[data-view="library"] .workspace {
+  grid-template-columns: var(--shell-w) minmax(0,1fr) var(--right-dock-w) !important;
+}
+body.sidebar-hidden[data-view="chat"] .workspace,
+body.sidebar-hidden[data-view="server"] .workspace,
+body.sidebar-hidden[data-view="library"] .workspace {
+  grid-template-columns: 0 minmax(0,1fr) var(--right-dock-w) !important;
+}
+body[data-view="chat"] .workspace.right-dock-collapsed,
+body[data-view="server"] .workspace.right-dock-collapsed,
+body[data-view="library"] .workspace.right-dock-collapsed {
+  grid-template-columns: var(--shell-w) minmax(0,1fr) 0px !important;
+}
+body.sidebar-hidden[data-view="chat"] .workspace.right-dock-collapsed,
+body.sidebar-hidden[data-view="server"] .workspace.right-dock-collapsed,
+body.sidebar-hidden[data-view="library"] .workspace.right-dock-collapsed {
+  grid-template-columns: 0 minmax(0,1fr) 0px !important;
+}
+body[data-view="discover"] .right-sidebar { display: none; }
+
+.right-sidebar {
+  min-width: 0; min-height: 0; width: 100%; height: 100%;
+  overflow: hidden; background: var(--surface-dock, var(--panel));
+  border-left: 1px solid var(--border);
+  opacity: 1; transform: none; pointer-events: auto;
+  transition: opacity var(--motion-slow) var(--ease-out), transform var(--motion-slow) var(--ease-out), border-color var(--motion-slow) var(--ease-out);
+}
+.workspace.right-dock-collapsed .right-sidebar {
+  opacity: 0; transform: translateX(10px); pointer-events: none;
+  border-left-width: 0; border-left-color: transparent;
+}
+.right-sidebar-pane {
+  position: relative; display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden;
+}
+.right-sidebar-pane.is-switching { animation: ui-right-dock-switch var(--motion-slow) var(--ease-out) both; }
+@keyframes ui-right-dock-switch { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
+
+/* Legacy page bodies retain their markup/IDs but no longer own dock geometry. */
+.right-sidebar-pane > .ref-params-panel {
+  width: 100% !important; max-width: none !important; flex: 1 1 auto !important;
+  min-height: 0; height: 100%; border-left: 0 !important; background: transparent !important;
+}
+.right-sidebar #devAside {
+  display: block; width: 100% !important; max-width: none !important; min-width: 0;
+  height: 100%; min-height: 0; border-left: 0 !important; background: transparent !important;
+  opacity: 1 !important; transform: none !important; pointer-events: auto !important;
+}
+.right-sidebar #devAside.dev-aside-model { display: flex; padding-bottom: 0; }
+.right-sidebar #devAside.dev-aside-model > .mi-surface { width: 100% !important; flex: 1 1 auto; min-width: 0; }
+.right-sidebar #libInfoAside {
+  display: block; width: 100% !important; max-width: none !important; flex: 1 1 auto !important;
+  min-height: 0; height: 100%; border-left: 0 !important; background: transparent !important;
+  opacity: 1 !important; transform: none !important; pointer-events: auto !important;
+}
+.right-sidebar #libInfoAside > .li-surface { width: 100% !important; min-width: 0; height: 100%; }
+
+/* Old page-local right columns must not reserve a second empty track. */
+body[data-view="server"] .dev-view,
+body[data-view="server"] .dev-view.is-aside-collapsed {
+  grid-template-columns: minmax(0,1fr) !important;
+  grid-template-areas: "top" "main";
+}
+body[data-view="chat"] .chat-view.params-open { gap: 0; }
+
+@media (max-width:860px) {
+  :root { --right-dock-w: 250px; }
+  body[data-view="chat"] .workspace,
+  body[data-view="server"] .workspace,
+  body[data-view="library"] .workspace,
+  body[data-view="chat"] .workspace.right-dock-collapsed,
+  body[data-view="server"] .workspace.right-dock-collapsed,
+  body[data-view="library"] .workspace.right-dock-collapsed {
+    grid-template-columns: var(--shell-w) minmax(0,1fr) 0px !important;
+  }
+  body.sidebar-hidden[data-view="chat"] .workspace,
+  body.sidebar-hidden[data-view="server"] .workspace,
+  body.sidebar-hidden[data-view="library"] .workspace,
+  body.sidebar-hidden[data-view="chat"] .workspace.right-dock-collapsed,
+  body.sidebar-hidden[data-view="server"] .workspace.right-dock-collapsed,
+  body.sidebar-hidden[data-view="library"] .workspace.right-dock-collapsed {
+    grid-template-columns: 0 minmax(0,1fr) 0px !important;
+  }
+  .right-sidebar {
+    position: fixed; right: 0; top: 72px; bottom: 0; width: var(--right-dock-w); height: auto; z-index: 35;
+    box-shadow: -8px 0 24px rgba(0,0,0,.10);
+  }
+  .workspace.right-dock-collapsed .right-sidebar { transform: translateX(100%); opacity: 0; }
+}
+
+/* Reference-aligned inspector surface: quiet separators and explicit blue deviation markers. */
+.right-sidebar .ref-params-panel { --mp-pad:16px; }
+.right-sidebar .mp-head { padding:13px 16px 11px; border-bottom-color:var(--border); }
+.right-sidebar .mp-title { margin-top:10px; font-size:14px; font-weight:600; letter-spacing:-.1px; color:var(--text); }
+.right-sidebar .mp-tabs { height:30px; padding:2px; border-color:var(--border); border-radius:9px; box-shadow:inset 0 1px 1px rgba(20,24,40,.025); }
+.right-sidebar .mp-tabs::before { border-radius:7px; }
+.right-sidebar .mp-preset { padding-top:9px; padding-bottom:12px; border-bottom-color:var(--border); }
+.right-sidebar .mp-groups { scrollbar-gutter:auto; scrollbar-width:thin; scrollbar-color:color-mix(in srgb,var(--muted) 32%,transparent) transparent; }
+.right-sidebar .mp-groups::-webkit-scrollbar { width:5px; }
+.right-sidebar .mp-groups::-webkit-scrollbar-thumb { background:color-mix(in srgb,var(--muted) 30%,transparent); border-radius:5px; }
+.right-sidebar .mp-groups::-webkit-scrollbar-thumb:hover { background:color-mix(in srgb,var(--muted) 50%,transparent); }
+.right-sidebar .mp-group + .mp-group { border-top:1px solid var(--border); }
+.right-sidebar .mp-group-head { height:36px; padding:0 16px; color:var(--text-2); font-size:12.5px; font-weight:600; }
+.right-sidebar .mp-group-head .icon { color:var(--muted); }
+.right-sidebar .mp-row { min-height:30px; }
+.right-sidebar .mp-row-tight { min-height:25px; }
+.right-sidebar .mp-row.is-modified::before,.right-sidebar .mp-block.is-modified::before { display:none; }
+.right-sidebar .mp-row.is-modified .mp-num,.right-sidebar .mp-row.is-modified .mp-select,.right-sidebar .mp-row.is-modified .mp-text,.right-sidebar .mp-row.is-modified .mp-textarea,.right-sidebar .mp-row.is-modified .mp-check { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,var(--border)); }
+.right-sidebar .mp-row.is-modified .mp-switch span { box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 55%,var(--border)); }
+.right-sidebar .mp-block.is-modified > .mp-pad .mp-textarea { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,var(--border)); }
+.right-sidebar .mp-block.is-modified { border-left:0; background:transparent; }
+.right-sidebar .mp-notes { padding:9px 16px 12px; }
+.right-sidebar .mp-notes-card { border-color:var(--border); border-radius:9px; background:color-mix(in srgb,var(--panel) 72%,var(--surface-dock)); }
+.right-sidebar .mp-notes-head { height:36px; }
+@media(prefers-reduced-motion:reduce){.right-sidebar .mp-tabs::before,.right-sidebar .mp-tab.active{animation:none!important}}

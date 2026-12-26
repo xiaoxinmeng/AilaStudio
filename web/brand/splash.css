@@ -1,0 +1,54 @@
+/* Aila Studio launch identity: a quiet light canvas with the geometric A mark. */
+.app-splash[hidden]{display:none!important}
+.app-splash{
+  --splash-u:max(.72px,min(calc(100vw / 1280),calc(100vh / 820),1.85px));
+  position:fixed;inset:0;z-index:2147483000;overflow:hidden;isolation:isolate;margin:0;
+  color:#19191f;background:#f1f1f4;
+  font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;text-align:center;
+  -webkit-user-select:none;user-select:none;opacity:1;
+}
+.app-splash__stage{position:absolute;left:50%;top:41.8%;width:0;height:0;z-index:1}
+.app-splash__mark{position:absolute;left:0;top:0;display:block;overflow:visible;
+  width:calc(var(--splash-u) * 149.76);height:calc(var(--splash-u) * 149.76);transform:translate(-50%,-50%);
+  animation:splash-mark-in .18s ease-out both;
+}
+.splash-leg-ink{stroke:#3154e1;stroke-width:11.5;stroke-linecap:round}
+.splash-core-pop circle:first-child{fill:rgba(49,84,225,.16)}
+.splash-core-pop circle:last-child{fill:#7e93e8}
+.splash-bar-enter>rect{fill:#3154e1}
+.splash-dot{fill:#fff}
+.app-splash__name{position:absolute;left:0;top:calc(var(--splash-u) * 100);margin:0;white-space:nowrap;line-height:1;
+  font-size:calc(var(--splash-u) * 22);font-weight:400;color:#19191f;letter-spacing:0;transform:translateX(-50%);
+  animation:splash-fade-in .18s ease-out both;
+}
+.app-splash__name strong{font-family:"Segoe UI Semibold","Segoe UI",sans-serif;font-weight:600}
+.app-splash__status{position:absolute;left:0;top:calc(var(--splash-u) * 142);margin:0;width:calc(100vw - var(--splash-u) * 108);transform:translateX(-50%);
+  font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-size:calc(var(--splash-u) * 12);font-weight:400;line-height:1.5;color:#666674;
+  white-space:pre-wrap;overflow-wrap:anywhere;animation:splash-fade-in .2s ease-out .06s both;
+}
+.app-splash__retry{position:absolute;left:0;top:calc(var(--splash-u) * 166);transform:translateX(-50%);height:30px;padding:0 16px;border:1px solid #3154e1;border-radius:999px;
+  background:#3154e1;color:#fff;font:600 12px/1 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;letter-spacing:0;white-space:nowrap;cursor:pointer;
+}
+.app-splash__retry:hover{background:#2947c9;border-color:#2947c9}
+.app-splash__retry:focus-visible{outline:2px solid #19191f;outline-offset:2px}
+.app-splash__progress{position:absolute;left:0;top:calc(var(--splash-u) * 176);margin-left:calc(var(--splash-u) * -92);width:calc(var(--splash-u) * 184);height:calc(var(--splash-u) * 3);
+  overflow:hidden;border-radius:999px;background:#dbdbe2;animation:splash-fade-in .2s ease-out .08s both;
+}
+.app-splash__packet{display:block;width:calc(var(--splash-u) * 64);height:100%;border-radius:inherit;background:#3154e1;
+  animation:splash-rail-travel 1.8s cubic-bezier(.65,0,.35,1) infinite;will-change:transform;
+}
+.app-splash.is-leaving{opacity:0;pointer-events:none;transition:opacity .18s ease}
+.app-splash.is-failed .app-splash__progress{display:none}
+
+/* Native: the GDI launch screen already performed the entrance. Pick up at its waiting pose without a second animation. */
+html.native-shell .app-splash__mark,html.native-shell .app-splash__name,html.native-shell .app-splash__status,html.native-shell .app-splash__progress{animation:none!important}
+
+@keyframes splash-mark-in{from{opacity:0;transform:translate(-50%,-50%) scale(.985)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+@keyframes splash-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes splash-rail-travel{from{transform:translateX(-100%)}to{transform:translateX(287.5%)}}
+
+@media(prefers-reduced-motion:reduce){
+  .app-splash,.app-splash *{animation:none!important;transition:none!important}
+  .app-splash__packet{display:none}
+  .app-splash.is-leaving{opacity:0}
+}

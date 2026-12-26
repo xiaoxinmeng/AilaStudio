@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Aila Studio 托盘菜单</title>
+<style>
+/* Plain text tray menu. No gradients, illustrations, decorative cards or animated controls. */
+:root{
+  color-scheme:light dark;
+  --surface:#ffffff;
+  --ink:#141414;
+  --muted:#555555;
+  --disabled:#9a9a9a;
+  --hover:#f2f2f2;
+  --pressed:#e7e7e7;
+  --line:#e3e3e3;
+  --focus:#222222;
+  --status:#555555;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --surface:#1b1b1d;
+    --ink:#f2f2f2;
+    --muted:#b7b7bb;
+    --disabled:#747478;
+    --hover:#28282b;
+    --pressed:#333337;
+    --line:#37373b;
+    --focus:#f2f2f2;
+    --status:#c4c4c8;
+  }
+}
+html[data-theme="dark"]{
+  --surface:#1b1b1d;--ink:#f2f2f2;--muted:#b7b7bb;--disabled:#747478;--hover:#28282b;--pressed:#333337;--line:#37373b;--focus:#f2f2f2;--status:#c4c4c8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--surface);color:var(--ink);font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}
+button{font:inherit;color:inherit}
+.shell{width:100%;height:100%;padding:8px;display:flex;flex-direction:column;background:var(--surface);border-radius:16px;overflow:hidden;opacity:1;transform:none}
+/* Content stays fully opaque from the very first frame: movement only, never a white blank fade. */
+.shell.is-entering{animation:tray-enter .16s cubic-bezier(.2,.8,.2,1) both}
+.shell.is-leaving{animation:tray-leave .12s cubic-bezier(.4,0,1,1) both;pointer-events:none}
+@keyframes tray-enter{from{opacity:1;transform:translateY(var(--tray-enter-y,6px))}to{opacity:1;transform:translateY(0)}}
+@keyframes tray-leave{from{opacity:1;transform:translateY(0)}to{opacity:1;transform:translateY(var(--tray-leave-y,4px))}}
+.brand{display:flex;align-items:baseline;gap:7px;padding:3px 9px 5px;background:var(--surface)}
+.brand-name{font-size:14px;font-weight:650;line-height:22px;color:var(--ink)}
+.version{font-size:10px;line-height:16px;color:var(--muted);font-weight:400}
+.status{padding:4px 9px 8px;border-bottom:1px solid var(--line);margin-bottom:5px;background:var(--surface)}
+.status-title{font-size:13px;line-height:19px;font-weight:600;color:var(--ink)}
+.status-detail{font-size:11px;line-height:17px;color:var(--status);margin-top:1px}
+.menu{display:flex;flex-direction:column;gap:1px;background:var(--surface)}
+.item{width:100%;height:32px;display:flex;align-items:center;gap:8px;padding:0 9px;border:0;border-radius:4px;background:transparent;text-align:left;font-size:12.5px;line-height:18px;color:var(--ink);cursor:default;outline:none}
+.item:hover:not(:disabled){background:var(--hover)}
+.item:active:not(:disabled){background:var(--pressed)}
+.item:focus,.item:focus-visible{background:transparent;box-shadow:none;outline:none}
+html.keyboard-nav .item:focus-visible{background:var(--hover)}
+.item:disabled{color:var(--disabled);background:transparent}
+.item.primary{font-weight:600}
+.item.danger{color:var(--ink)}
+.rule{height:1px;background:var(--line);margin:4px 0}
+.state{font-size:11px;color:var(--muted);font-weight:400;margin-left:auto}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main class="shell" aria-label="Aila Studio 托盘菜单">
+  <header class="brand"><span class="brand-name">Aila Studio</span><span class="version">v0.1.0</span></header>
+  <section class="status" id="status" data-kind="idle" role="status" aria-live="polite">
+    <div class="status-title" id="statusTitle">正在连接服务…</div>
+    <div class="status-detail" id="statusDetail">Aila Studio 即将就绪</div>
+  </section>
+  <nav class="menu" role="menu" aria-label="托盘操作">
+    <button type="button" class="item primary" id="openBtn" data-action="open" role="menuitem">打开 Aila Studio</button>
+    <button type="button" class="item" id="restartBtn" data-action="restart" role="menuitem">重启 Aila Studio</button>
+    <button type="button" class="item" id="logsBtn" data-action="logs" role="menuitem">打开日志文件夹</button>
+    <div class="rule" aria-hidden="true"></div>
+    <button type="button" class="item" id="engineBtn" data-action="engine" role="menuitem" disabled><span id="engineLabel">引擎：服务未就绪</span></button>
+    <button type="button" class="item" id="apiBtn" data-action="api" role="menuitemcheckbox" aria-checked="false" disabled><span id="apiLabel">本地 API：服务未就绪</span></button>
+    <div class="rule" aria-hidden="true"></div>
+    <button type="button" class="item danger" id="exitBtn" data-action="exit" role="menuitem">退出 Aila Studio</button>
+  </nav>
+</main>
+<script>
+(function () {
+  'use strict';
+  var bridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+  var byId = function (id) { return document.getElementById(id); };
+  var demo = { statusTitle: '服务运行中', statusDetail: '模型已加载，随时可以对话', statusKind: 'ready', restartEnabled: true, engineLabel: '卸载模型', engineEnabled: true, engineTone: 'active', apiLabel: '本地 API：已启用', apiEnabled: true, apiOn: true, exitEnabled: true };
+  function update(s) {
+    if (!s || typeof s !== 'object') return;
+    byId('status').setAttribute('data-kind', s.statusKind || 'idle');
+    byId('statusTitle').textContent = s.statusTitle || 'Aila Studio';
+    byId('statusDetail').textContent = s.statusDetail || '';
+    byId('restartBtn').disabled = s.restartEnabled === false;
+    byId('engineBtn').disabled = !s.engineEnabled;
+    byId('engineBtn').setAttribute('data-tone', s.engineTone || '');
+    byId('engineBtn').title = s.engineLabel || '';
+    byId('engineLabel').textContent = s.engineLabel || '引擎：服务未就绪';
+    byId('apiBtn').disabled = !s.apiEnabled;
+    byId('apiBtn').setAttribute('aria-checked', s.apiOn ? 'true' : 'false');
+    byId('apiLabel').textContent = s.apiLabel || '本地 API：服务未就绪';
+    byId('exitBtn').disabled = s.exitEnabled === false;
+  }
+  function emit(action) { if (bridge) { bridge.postMessage(action); } }
+  document.addEventListener('pointerdown', function () { document.documentElement.classList.remove('keyboard-nav'); }, true);
+  Array.prototype.forEach.call(document.querySelectorAll('[data-action]'), function (button) {
+    button.addEventListener('click', function () { if (!button.disabled) emit(button.getAttribute('data-action')); });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); emit('dismiss'); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    document.documentElement.classList.add('keyboard-nav');
+    var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-action]:not(:disabled)'));
+    if (!buttons.length) return;
+    e.preventDefault();
+    var at = buttons.indexOf(document.activeElement);
+    var step = e.key === 'ArrowDown' ? 1 : -1;
+    var next = at < 0 ? (step > 0 ? 0 : buttons.length - 1) : (at + step + buttons.length) % buttons.length;
+    buttons[next].focus();
+  });
+  if (bridge) {
+    bridge.addEventListener('message', function (e) { update(e.data); });
+    emit('ready');
+  } else {
+    update(demo);
+  }
+  function animate(kind, offset) {
+    var shell = document.querySelector('.shell'); if (!shell) return;
+    shell.style.setProperty('--tray-enter-y', (offset || 6) + 'px');
+    shell.style.setProperty('--tray-leave-y', ((offset || 6) > 0 ? 1 : -1) * 5 + 'px');
+    shell.classList.remove('is-entering', 'is-leaving');
+    void shell.offsetWidth;
+    shell.classList.add(kind === 'leave' ? 'is-leaving' : 'is-entering');
+  }
+  window.AilaTray = { update: update, animate: animate };
+}());
+</script>
+</body>
+</html>

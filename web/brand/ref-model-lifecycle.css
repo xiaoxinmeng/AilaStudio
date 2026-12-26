@@ -1,0 +1,63 @@
+/* Model lifecycle: determinate bars use measured work; indeterminate activity is a separate state. */
+.dev-load-progress,
+.qm-progress { overflow: hidden; }
+.dev-load-progress > i,
+.qm-progress > i { transition: width 240ms ease-out !important; animation: none !important; transform: none !important; }
+.dev-load-progress.is-indeterminate { display: none; }
+.qm-progress.is-indeterminate > i { width: 32% !important; animation: qm-loading-activity 1.15s ease-in-out infinite !important; }
+.qm-row.qm-loading-item .qm-progress.is-indeterminate > i { transition: none !important; }
+@keyframes qm-loading-activity { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
+@media (prefers-reduced-motion: reduce) { .qm-progress.is-indeterminate > i { animation: none !important; transform: translateX(100%); } }
+.dev-model.dev-model-stopping { cursor: default; opacity: .78; background: var(--surface); }
+.dev-model.dev-model-stopping:hover { background: var(--surface); border-color: var(--border); cursor: default; }
+.dev-model-stopping .dev-loading-spin { display: none; }
+.dev-model-stopping .dev-stopping-label { color: var(--text-2); font-size: 10.5px; font-weight: 650; letter-spacing: .25px; }
+.dev-model-stopping .dev-eject.btn { opacity: .58; cursor: default; }
+.qm-row.qm-loading-item { height: auto; min-height: 45px; flex-wrap: wrap; cursor: default; align-items: center; row-gap: 5px; }
+.qm-row.qm-loading-item .qm-progress { order: 10; flex: 0 0 100%; height: 3px; border-radius: 999px; margin: 0 2px 5px; }
+.qm-row.qm-loading-item .qm-loading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qm-row.qm-loading-item .qm-loading { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.qm-cancel { display: inline-flex; align-items: center; justify-content: center; height: 25px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font: inherit; font-size: 10.5px; cursor: pointer; }
+.qm-cancel:hover { color: var(--text); background: var(--soft); }
+.qm-cancel:disabled { opacity: .55; cursor: default; }
+.qm-row.qm-loading-item .qm-eject { display: none; }
+@media (prefers-reduced-motion: reduce) { .qm-cancel { transition: none !important; } }
+
+/* Toolbar capsule: measured bytes fill the bar; uncalibrated loading uses a separate indeterminate track. */
+#modelPicker .picker-progress[hidden] { display: none !important; }
+#modelPicker .picker-progress > i { transition: width 240ms ease-out !important; animation: none !important; transform: none !important; }
+#modelPicker .picker-progress.is-indeterminate > i { width: 34% !important; animation: ref-picker-progress 1.15s var(--ease-in-out,ease-in-out) infinite !important; }
+@media (prefers-reduced-motion: reduce) { #modelPicker .picker-progress.is-indeterminate > i { animation: none !important; transform: translateX(100%); } }
+
+/* Capsule hover must never change its containing block or geometry. A CSS filter on
+   the button creates a new containing block for the absolute progress track. Keep
+   it positioned and filter-free in every state; background/border colour feedback
+   still comes from the shell rules. */
+#modelPicker,
+#modelPicker:hover,
+#modelPicker:focus-visible,
+#modelPicker:active {
+  position: relative !important;
+  /* Legacy .model-picker used absolute + left:50%; once positioned relative for the
+     progress containing block those offsets must be neutralised or the whole pill
+     shifts right by half its width and down by 6px. */
+  left: 0 !important; right: auto !important; top: auto !important; bottom: auto !important;
+  transform: none !important;
+  translate: none !important;
+  scale: none !important;
+  filter: none !important;
+}
+#modelPicker .picker-progress { pointer-events: none; }
+/* Failed instances explain what happened and return the user to a load action. */
+.qm-row.qm-error-item { align-items: flex-start; row-gap: 6px; padding-top: 9px; padding-bottom: 9px; background: var(--surface); }
+.qm-error-item .qm-ident { flex: 1 1 auto; min-width: 0; }
+.qm-error-item .qm-error-title { color: var(--sem-error, #b54736); }
+.qm-error-actions { display: flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
+.qm-retry, .qm-load-settings { display: inline-flex; align-items: center; justify-content: center; height: 27px; padding: 0 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.qm-retry { background: var(--qm-blue); border-color: var(--qm-blue); color: #fff; }
+.qm-retry:hover { filter: brightness(1.06); }
+.qm-load-settings:hover { background: var(--soft); }
+.qm-retry:disabled { opacity: .65; cursor: default; }
+.qm-error-detail { order: 10; flex: 0 0 100%; color: var(--text-2); font-size: 11px; line-height: 1.5; white-space: normal; }
+.lm-load-error { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid rgba(181, 71, 54, .32); border-radius: 8px; background: rgba(181, 71, 54, .07); color: var(--text); font-size: 12px; line-height: 1.55; }
+.lm-load-error > svg { flex: 0 0 auto; margin-top: 2px; color: var(--sem-error, #b54736); }

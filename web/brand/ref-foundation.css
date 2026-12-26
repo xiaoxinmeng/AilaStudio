@@ -1,0 +1,56 @@
+/* Aila Studio · unified semantic tokens and motion. Load after legacy styles.css. */
+/* Modules consume these tokens; light and dark are defined together here. */
+:root{
+  color-scheme:light;
+  /* Brand / interaction */
+  --accent:#155dfc;--accent-2:#0f4edb;--accent-soft:#eaf2ff;--accent-line:#b2ceff;--accent-text:#155dfc;--accent-fill:#155dfc;
+  --title:#3154e1;--title-2:#3154e1;--blue:var(--accent);--text-on-accent:#fff;--ink-on-inverse:#252733;--switch-thumb:#fff;--focus-ring:rgba(21,93,252,.22);
+  /* Surfaces */
+  --bg:#f1f1f4;--panel:#f7f7f9;--surface:#fff;--surface-raised:#fff;--surface-sidebar:#f3f3f3;--surface-inset:#ececef;--surface-input:#fff;--surface-dock:#f3f3f3;
+  --soft:#f0f0f3;--soft-2:#e8e8ed;--hover:#e9e9ee;
+  /* Ink and strokes */
+  --text:#19191f;--text-2:#4f4f5c;--muted:#666674;--faint:#686876;--text-disabled:#9898a6;--tooltip-bg:#e5e6ea;--tooltip-text:#3d3d49;--switch-off:#cecee2;--scrollbar-thumb:#c8c8d2;
+  --border:#e4e4ea;--border-strong:#d2d2da;--control-border:#dcdce4;--control-border-hover:#bfc7d6;
+  /* Status */
+  --ok:#16a36a;--ok-text:#0b7a50;--ok-soft:#e4f6ee;--warn:#9a4e00;--warn-soft:#fff2df;--danger:#cf343a;--danger-text:#b4232a;--danger-soft:#fff0f0;--surface-disabled:#f5f5f7;
+  /* Geometry */
+  --radius-xs:4px;--radius-sm:6px;--radius-md:8px;--radius-lg:10px;--radius-xl:12px;--radius-2xl:14px;--radius-pill:999px;
+  /* Elevation */
+  --shadow:0 10px 32px rgba(20,20,40,.16),0 2px 8px rgba(20,20,40,.08);
+  --shadow-control:0 1px 2px rgba(20,20,40,.04);--shadow-popover:0 16px 44px rgba(20,20,50,.17),0 2px 8px rgba(20,20,50,.06);
+  --shadow-dialog:0 20px 60px rgba(20,20,40,.24),0 3px 12px rgba(20,20,40,.10);--backdrop:rgba(245,245,248,.72);
+  /* Motion: short, purposeful, shared by every module */
+  --motion-fast:120ms;--motion-base:160ms;--motion-slow:240ms;--motion-blink:900ms;--motion-pulse:1200ms;--motion-spin:800ms;--motion-sweep:1350ms;
+  --ease-out:cubic-bezier(.22,.8,.28,1);--ease-in-out:cubic-bezier(.4,0,.2,1);--ease-linear:linear;
+  /* Legacy shared aliases still consumed by global primitives. */
+  --radius:var(--radius-lg);--font:13px;--weight:400;--chat-msg-w:900px;--chat-composer-w:960px;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --accent:#155dfc;--accent-2:#0f4edb;--accent-soft:#172b4d;--accent-line:#285699;--accent-text:#7db0ff;--accent-fill:#155dfc;
+  --title:#2a3bb5;--title-2:#2434a5;--blue:var(--accent);--text-on-accent:#fff;--ink-on-inverse:#252733;--switch-thumb:#fff;--focus-ring:rgba(89,145,255,.38);
+  --bg:#17171c;--panel:#1c1c22;--surface:#222229;--surface-raised:#272730;--surface-sidebar:#1a1a20;--surface-inset:#2b2b35;--surface-input:#25252d;--surface-dock:#1d1d25;
+  --soft:#2a2a33;--soft-2:#34343e;--hover:#31313b;
+  --text:#f1f1f5;--text-2:#c3c3cd;--muted:#a1a1b2;--faint:#9b9bad;--text-disabled:#757585;--tooltip-bg:#34343f;--tooltip-text:#ececf3;--switch-off:#444453;--scrollbar-thumb:#55555f;
+  --border:#34343e;--border-strong:#44444f;--control-border:#3e3e4a;--control-border-hover:#566078;
+  --ok:#34c98a;--ok-text:#5ddcab;--ok-soft:#173a2c;--warn:#f0a23c;--warn-soft:#3a2c18;--danger:#ff767d;--danger-text:#ff9197;--danger-soft:#3a2222;--surface-disabled:#2b2b34;
+  --shadow:0 12px 36px rgba(0,0,0,.42),0 2px 8px rgba(0,0,0,.26);
+  --shadow-control:0 1px 2px rgba(0,0,0,.25);--shadow-popover:0 18px 48px rgba(0,0,0,.52),0 2px 8px rgba(0,0,0,.3);
+  --shadow-dialog:0 24px 68px rgba(0,0,0,.58),0 3px 12px rgba(0,0,0,.32);--backdrop:rgba(8,10,16,.64);
+}
+/* Canonical keyframes. Modules must reuse these rather than clone rotation/pop motion. */
+@keyframes ui-spin{to{transform:rotate(360deg)}}
+@keyframes ui-pop{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes ui-pop-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-4px) scale(.97)}}
+@keyframes ui-fade{from{opacity:0}to{opacity:1}}
+@keyframes ui-pulse{50%{opacity:.4}}
+@keyframes ui-enter-message{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes ui-rise{from{opacity:0;transform:translateY(6px) scale(.995)}to{opacity:1;transform:none}}
+@keyframes ui-toast{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes ui-blink{50%{opacity:0}}
+@keyframes ui-sidebar-switch{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+@keyframes ui-dock-in{from{opacity:0;width:0;transform:translateX(12px)}to{opacity:1;width:var(--dock-w);transform:none}}
+@keyframes ui-dock-out{from{opacity:1;width:var(--dock-w);transform:none}to{opacity:0;width:0;transform:translateX(12px)}}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

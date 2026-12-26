@@ -725,23 +725,33 @@
     const scale = cap.maxPx / longest;
     return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)), scale: scale };
   };
+  // This estimate is advisory. It cannot know the backend's real allocator,
+  // offload plan, shared memory or transient availability, so it must never
+  // become a permission check. Only the engine decides whether a load fits.
   SS.guard = function (estimatedBytes) {
     const s = sysInfo();
     const mode = guardMode();
     const raw = Number(estimatedBytes);
     const size = isFinite(raw) && raw > 0 ? raw : 0;
-    if (!s || mode === 'off') return { mode: mode, allowed: true, limit: null, reason: !s ? t('ssys.guard.reason.memoryUnavailable') : t('ssys.guard.reason.off') };
+    if (!s || mode === 'off') return { mode: mode, warning: false, limit: null, size: size, reason: '' };
     const limit = guardLimit(s, mode);
-    const allowed = !size || size <= limit || prefs().bypassWarnings === true;
-    return { mode: mode, allowed: allowed, limit: limit, reason: allowed ? '' : t('ssys.guard.reason.overLimit', { mode: guardLabel(mode) }) };
+    const warning = size > 0 && size > limit && prefs().bypassWarnings !== true;
+    return {
+      mode: mode, warning: warning, limit: limit, size: size,
+      reason: warning ? t('ssys.guard.reason.overLimit', { size: bytes(size), limit: bytes(limit), mode: guardLabel(mode) }) : ''
+    };
   };
   SS.estimateModelBytes = estimateModelBytes;
   SS.guardMode = guardMode;
   AS.guardModelLoad = function (model) {
-    const verdict = SS.guard(SS.estimateModelBytes(model || currentModel()));
-    if (verdict.allowed) return true;
-    try { if (typeof AS.toast === 'function') AS.toast(t('ssys.guard.title') + ' · ' + verdict.reason, 'warn', 5200); } catch (_) {}
-    return false;
+    try {
+      const verdict = SS.guard(SS.estimateModelBytes(model || currentModel()));
+      if (verdict.warning && typeof AS.toast === 'function') AS.toast(t('ssys.guard.title') + ' · ' + verdict.reason, 'warn', 5500);
+    } catch (_) {
+      // Estimation or presentation failure must never become a load failure.
+    }
+    // Kept boolean for existing callers, but it is always permission to proceed.
+    return true;
   };
 
   /* Shared polling already refreshes AS.settings.sys; repaint the visible monitor from it. */
@@ -761,22 +771,9 @@
     AS.refreshSystem = wrapped;
     return true;
   }
-  function installLoadGuard() {
-    const open = AS.openLoadModal;
-    if (typeof open !== 'function' || open.__ssysGuardWrapped) return false;
-    const wrapped = function (model) {
-      // Resident models are rejected by the loader itself (with an Eject-first explanation).
-      // Do not let the memory estimate guard replace that explanation with an unrelated warning.
-      const target = model || { id: (AS.state && AS.state.activeModel) || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '', name: (AS.state && AS.state.activeModel) || (AS.engine && (AS.engine.modelId || AS.engine.model)) || '' };
-      const resident = AS.modelPanel && typeof AS.modelPanel.isLive === 'function' && AS.modelPanel.isLive(target);
-      if (!resident && !AS.guardModelLoad(model)) return false;
-      return open.apply(this, arguments);
-    };
-    wrapped.__ssysGuardWrapped = true;
-    AS.openLoadModal = wrapped;
-    return true;
-  }
-  function installSystemHooks() { installLoadGuard(); installRefreshSystemHook(); }
+  // There is deliberately no openLoadModal wrapper: the estimate is shown by
+  // the caller as advice and the real loader always runs.
+  function installSystemHooks() { installRefreshSystemHook(); }
   SS.installSystemHooks = installSystemHooks;
   if (typeof window.addEventListener === 'function') {
     if (document.readyState === 'complete') setTimeout(installSystemHooks, 0);

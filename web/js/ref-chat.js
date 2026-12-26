@@ -1096,7 +1096,8 @@
       let inst = instanceFor(id);
       if (instanceReady(inst)) { rememberSelectedModel(id); if (AS.updateComposer) AS.updateComposer(); return true; }
       const libModel = ((AS.lib && AS.lib.models) || []).find(function (m) { return m && m.id === id; }) || { id: id, name: id, type: 'LLM' };
-      if (typeof AS.guardModelLoad === 'function' && !AS.guardModelLoad(libModel)) return false;
+      // Capacity advice never vetoes a launch; the engine reports the real outcome.
+      if (typeof AS.guardModelLoad === 'function') AS.guardModelLoad(libModel);
       rememberSelectedModel(id); loadingRequests.add(id); if (AS.updateComposer) AS.updateComposer();
       try {
         await AS.modelRuntime.startModel(id);
@@ -1160,7 +1161,7 @@
       return true;
     }
     function openLoadModal(model, draft) {
-      // Lock status comes before the memory guard: a resident model cannot be loaded or edited again,
+      // Lock status comes before the memory reminder: a resident model cannot be loaded or edited again,
       // so asking to reconfigure it must explain the Eject-first rule rather than emit an unrelated warning.
       // Load parameters are start-up options. Once an instance is resident (or still loading), the
       // dialog must stay closed: changing these fields cannot reconfigure that running process.
@@ -1170,7 +1171,8 @@
         AS.toast('模型已加载或正在加载，加载参数已锁定；请先卸载模型，再修改加载参数。', 'info', 3800);
         return false;
       }
-      if (AS.guardModelLoad && !AS.guardModelLoad(model)) return;
+      // Memory estimate is a non-blocking reminder and runs only for a loadable target.
+      if (typeof AS.guardModelLoad === 'function') AS.guardModelLoad(model);
       Promise.all([
         AS.api('/api/settings').catch(function (e) { return { __error: e }; }),
         AS.api('/api/engine/config').catch(function (e) { return { __error: e }; })

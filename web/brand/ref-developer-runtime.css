@@ -27,7 +27,7 @@
 .ref-set-apppage .dev-rt-switch.switch input:focus-visible + span { outline: 2px solid color-mix(in srgb, var(--rs-blue) 72%, transparent); outline-offset: 2px; }
 .ref-set-apppage .dev-rt-switch.switch input:disabled + span { opacity: .55; cursor: default; }
 
-/* compact native selects, no duplicate enhancer chrome */
+/* Compact runtime controls share the global UI Kit dropdown menu and proxy. */
 .dev-rt-selectwrap { position: relative; display: inline-flex; align-items: center; }
 .ref-set-apppage .dev-rt-select { appearance: none; -webkit-appearance: none; width: 164px; height: 34px; margin: 0; padding: 0 31px 0 12px; border: 1px solid var(--rs-border); border-radius: 9px; background: var(--rs-input); color: var(--rs-text); font: inherit; font-size: 12.2px; font-weight: 500; line-height: 1.2; text-overflow: ellipsis; cursor: pointer; box-shadow: 0 1px 2px rgba(20,20,35,.035); transition: border-color .14s ease, background-color .14s ease; }
 .ref-set-apppage .dev-rt-select:hover { border-color: color-mix(in srgb, var(--rs-muted) 48%, transparent); }
@@ -59,3 +59,10 @@ html[data-theme="dark"] .dev-rt-feedback.bad { color: #ff9cac; }
 html[data-theme="dark"] .ref-set-apppage .dev-rt-select { box-shadow: 0 1px 2px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.05); }
 html[data-theme="dark"] .ref-set-apppage .dev-rt-select option { background-color: #202631; color: #eef3ff; }
 html[data-theme="dark"] .ref-set-apppage .dev-rt-select option:checked { background-color: #253b60; color: #b8d4ff; }
+
+/* UI Kit bridge for Developer → Runtime Settings. */
+.dev-rt-selectwrap > .ui-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.ref-set-apppage .dev-rt-selectwrap:hover .ui-select > .dev-rt-select:not(:disabled) { border-color: color-mix(in srgb, var(--rs-blue) 44%, var(--rs-border)); box-shadow: 0 2px 5px rgba(20,24,40,.07), inset 0 1px 0 rgba(255,255,255,.58); }
+.ref-set-apppage .dev-rt-selectwrap .ui-select:has(>.ui-select-proxy:focus-visible) > .dev-rt-select { border-color: var(--rs-blue); outline: 3px solid color-mix(in srgb, var(--rs-blue) 18%, transparent); outline-offset: 1px; }
+.dev-rt-selectwrap:has(>.ui-select > .ui-select-proxy[aria-expanded="true"]) > .icon { color: var(--rs-blue); transform: rotate(180deg); }
+html[data-theme="dark"] .ref-set-apppage .dev-rt-selectwrap:hover .ui-select > .dev-rt-select:not(:disabled) { border-color: color-mix(in srgb, var(--rs-blue) 60%, var(--rs-border)); box-shadow: 0 2px 6px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.06); }

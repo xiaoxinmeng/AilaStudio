@@ -55,7 +55,7 @@ button:not(.window-btn)[aria-disabled="true"]:hover,button:not(.window-btn)[aria
 .rd-search,.rd-row,.rd-sort-item,.rg-more-btn,.rg-action-btn,.rg-copy-btn,
 .qm-row[role="option"],.qp-row[role="option"],.ui-select-option,
 .mp-select,.app-select,.ui-native-select,.ref-select,.rtui-select select,
-.mp-check,.mp-slider,input[type="checkbox"],input[type="radio"],
+.mp-check,.mp-slider,
 .ui-select:not(.is-disabled),.switch,.ref-switch,.qm-manual-switch,.mp-switch>span{
   transition-property:background-color,color,border-color,box-shadow,transform,opacity,filter;
   transition-duration:var(--motion-fast);
@@ -114,14 +114,14 @@ select:focus-visible,input:not([type="hidden"]):focus-visible,
 .ui-select:has(>.ui-select-proxy:active){
   filter:var(--motion-active-filter);
 }
-/* Checkboxes, radio switches and sliders: restrained paint + tiny thumb feedback. */
-.mp-check:not(:disabled):hover,input[type="checkbox"]:not(:disabled):hover,
-input[type="radio"]:not(:disabled):hover,.mp-check-label:hover .mp-check{
+/* Custom-painted checkboxes and sliders keep restrained paint + tiny thumb feedback.
+   Native radio/checkbox glyphs stay untouched: CSS filter/scale forces platform
+   circles and ticks to re-raster and makes them visibly jump on hover or press. */
+.mp-check:not(:disabled):hover,.mp-check-label:hover .mp-check{
   border-color:var(--control-border-hover);
   filter:var(--motion-hover-filter);
 }
-.mp-check:not(:disabled):active,input[type="checkbox"]:not(:disabled):active,
-input[type="radio"]:not(:disabled):active{
+.mp-check:not(:disabled):active{
   transform:var(--motion-press-soft);
   filter:var(--motion-active-filter);
 }
@@ -142,7 +142,7 @@ input[type="radio"]:not(:disabled):active{
   :root{--motion-press:none;--motion-press-soft:none}
   button:not(.window-btn):active,.qm-row[role="option"]:active,.qp-row[role="option"]:active,
   .ui-select-option:active,.rl-card[tabindex]:active,.lib-item:active,.ref-set-navitem:active,
-  .rd-row[tabindex]:active,.mp-check:active,input[type="checkbox"]:active,input[type="radio"]:active,
+  .rd-row[tabindex]:active,.mp-check:active,
   .mp-slider::-webkit-slider-thumb,.mp-slider::-moz-range-thumb{transform:none!important}
   .mp-link:not(:disabled):hover{text-decoration:none}
 }

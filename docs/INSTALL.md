@@ -1,11 +1,11 @@
-# Aila Studio 0.1.0 安装与使用
+# Aila Studio 0.1.1 安装与使用
 
 ## 安装包与便携包
 
-- 安装包：`AilaStudio-0.1.0-win-x64-setup.exe`，Windows x64（未代码签名）。安装向导可自选目录，默认无需管理员权限。
-- 便携包：`AilaStudio-0.1.0-win-x64-portable.zip`，解压到新的可写目录，运行 `AilaStudio.exe`。
+- 安装包：`AilaStudio-0.1.1-win-x64-setup.exe`，Windows x64（未代码签名）。安装向导可自选目录，默认无需管理员权限。
+- 便携包：`AilaStudio-0.1.1-win-x64-portable.zip`，解压到新的可写目录，运行 `AilaStudio.exe`。
 - 两个包包含新编译的原生壳、WebView2 DLL、便携 Python、`web/`、`server/`、`docs/`、`licenses/`、`VERSION`、`manifest.json` 与 `engine.example.json`。不包含推理引擎、模型权重、Git、WebView2 Runtime 或 VC++ 运行库。
-- 发行校验：`SHA256SUMS-0.1.0.txt`、`release-manifest-0.1.0.json` 与 GitHub Release 资产一一对应。
+- 发行校验：`SHA256SUMS-0.1.1.txt`、`release-manifest-0.1.1.json` 与 GitHub Release 资产一一对应。
 
 ## 启动、引擎与数据
 
@@ -21,6 +21,7 @@
 - 点击下方库条目会为该模型启动一个**新的独立实例**；同一模型可同时加载多份，各自分配 `instance_id`、端口、日志、进度并通过 Eject 独立卸载。
 - 高级加载表单可为每个新实例选择参数；开启 “Remember settings” 会保存为下次自动加载该模型时的配置。内存超出建议阈值时只提醒，仍会尝试加载。
 - 受管加载失败时界面保留真实错误与取消/重试/清理操作。多实例占用大量物理内存时，Windows 可能自动扩展分页文件；加载耗时和资源占用会相应增加。
+- **开发者 → 按需加载与模型过期时间**：JIT 空闲自动卸载默认开启、TTL 为 60 分钟（1–1440 分钟可调），保存到后端设置并立即生效。外部 OpenAI 兼容请求自动加载的实例在无活跃请求且空闲达到 TTL 后卸载；手动加载的实例不会自动卸载。该实现不等同于 LM Studio 的预加载 Auto-Evict。
 
 ## 界面与能力
 
@@ -34,5 +35,5 @@
 ## 更新与安全边界
 
 - 更新检查在独立源码副本操作，不自动部署当前安装。
-- 本发行包未代码签名；下载后请用 Release 中的 `SHA256SUMS-0.1.0.txt` 校验。
-- 详细能力、真实运行验证与已知边界见 [验证记录](RELEASE-VALIDATION-0.1.0.md)。
+- 本发行包未代码签名；下载后请用 Release 中的 `SHA256SUMS-0.1.1.txt` 校验。
+- 详细能力、真实运行验证与已知边界见 [验证记录](RELEASE-VALIDATION-0.1.1.md)。

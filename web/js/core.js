@@ -26,7 +26,7 @@
     startupDownloads: false, openDownloadsOnStart: false, alwaysLoader: false, showFilenames: false, hfProxy: true, confirmPreset: false, generalDefaultsRev: 2, unloadBeforeLoad: false, trashChats: true,
     localServer: true, language: 'zh-CN', defaultContext: 4096, contextMode: 'custom',
     guardMode: 'balanced', bypassWarnings: false, runtimeChannel: 'stable', allowUpdate: true,
-    jitEnabled: false, jitTTL: 60, runtimeLogLevel: 'info', navPosition: 'top',
+    jitEnabled: true, jitTTL: 60, jitDefaultsRev: 1, runtimeLogLevel: 'info', navPosition: 'top',
     hardwareAcceleration: true, kvCacheGpu: true,
     showDebugBlocks: true, showResourceWidget: true, presetLoadConfigs: false, chatManualLoad: false
   };
@@ -91,6 +91,11 @@
         if (oldPrefs && oldPrefs.generalDefaultsRev !== 2) {
           oldPrefs = { ...oldPrefs, generalDefaultsRev: 2 };
           if (oldPrefs.showFilenames === true) oldPrefs.showFilenames = false;
+        }
+        // The JIT controls were placeholders before idle auto-unload was wired.
+        // Migrate their placeholder values once to LM Studio-compatible defaults.
+        if (oldPrefs && oldPrefs.jitDefaultsRev !== 1) {
+          oldPrefs = { ...oldPrefs, jitDefaultsRev: 1, jitEnabled: true, jitTTL: 60 };
         }
         s.prefs = normalizeTyped(DEFAULT_PREFS, oldPrefs || {});
         s.params = normalizeParams(old.params);

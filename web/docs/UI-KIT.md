@@ -49,6 +49,7 @@ Aila Studio · UI Kit 文档
   4. 节点自身是 `select.ui-native-select` 时 `sync`，随后同步其内部所有已增强 select（`:234-235`）。
 - `schedule()`（`:237`）用 `requestAnimationFrame` 合并重扫；MutationObserver 只在需要全量重扫时调用它（`:257-258`）。
 - 实测排除结果：`multiple`、`size=3`、已带 `data-ui-enhanced=1` 的 select 都没有被包裹、没有 proxy；普通 select 被增强，无标签时 proxy `aria-label` 为 `选择选项: P`（标签 + 当前值）。
+- 优化页接入约定（2026-12-28）：`ref-settings-runtime.js` 与 `ref-developer-runtime.js` 不再预写 `data-ui-enhanced`；该属性只由增强器在包裹后写入。运行时两页的触发器仍保留各自的紧凑几何，`brand/ref-settings-runtime.css` 与 `brand/ref-developer-runtime.css` 只桥接 `.ui-select` 内的宽度、悬停、焦点与箭头状态，菜单视觉统一由本文件所述的 `brand/ui-kit.css` 提供。
 
 ## 5. 壳/原生关系
 

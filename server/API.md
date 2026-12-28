@@ -1,14 +1,15 @@
-# Aila Studio 本地后端 API（0.1.0）
+# Aila Studio 本地后端 API（0.1.1）
 
 默认端口 `8134`，原生壳会为自有关联后端选择回环端口；上游默认 `http://127.0.0.1:8123`。数据位于 `AILI_SERVER_DATA` 或程序目录 `data/`。写接口校验本机来源并受 WebView 启动关联保护；完整字段约束以 `server/server.py` 为准。
 
 ## 身份、设置与生命周期
 
-- `GET /api/health`、`GET /api/version` → 名称 `Aila Studio`、版本 `0.1.0` 与运行信息。
+- `GET /api/health`、`GET /api/version` → 名称 `Aila Studio`、版本 `0.1.1` 与运行信息。
 - `GET /api/engine/status`、`GET /api/system`、`GET /api/server/logs?after=N` → 上游/资源/日志；外接进程只读查询，不接管、终止或伪造加载。`POST /api/engine/start|stop|wait` 仅在受管模式可用，否则 409。受管快照带单调 `revision`，实例带 `generation`、`state`、`stop_kind` 与 `progress`（`measured` / `stages` / `unknown`；未知不伪造百分比）。`stop` 先把目标原子标为 `stopping` 并返回 202/新 revision，再在后台确认自有进程树退出及端口关闭；同一代次重复 stop 幂等。`wait` 到观察时限返回 504 但不改写仍在加载的实例。`stopping` 中或仍有资源的失败实例拒绝 start（409 `engine_stopping` / `engine_cleanup_required`）。
-- `GET /api/settings`、`PUT /api/settings` → 模型与采样默认值及本机偏好；无效值 400。
+- `GET /api/settings`、`PUT /api/settings` → 模型与采样默认值及本机偏好；无效值 400。JIT 空闲策略为 `jit_auto_unload`（布尔，默认 `true`）与 `jit_idle_ttl_seconds`（整数秒，60–86400，默认 `3600`）；TTL 单位是秒，界面以分钟编辑并换算。两项原子落盘，运行时按最新值生效。
 - `GET /api/model-load-configs` → 已保存的按模型加载配置；`GET|PUT|DELETE /api/model-load-configs/<model_id>` → 读取（无保存项时标明 `global-fallback`）、合并校验并原子保存、删除。配置键包括 `context_length`、`cpu_threads`、`speculative_mode`、`mtp_max_context`、`dflash2_quant`、`dflash2_gpu_codebooks`、`kv_cache_gpu` 和可选 `advanced`（`backend`、`worker`、`kv_type`、`prefill_chunk_size`、`sessions`、`decode_batch_size`、`ple_host_ram`、`env`）。`POST /api/engine/start` 可附 `load_config` 作为本次启动的覆盖快照，不落盘。多个后端共享同一配置文件时，读写通过数据目录中的 `.lock` 侧车文件串行化；每次写入从磁盘最新快照合并，落盘成功后才更新内存，失败时保留磁盘旧状态。
-- **按需加载**：受管模式下外部 `POST /v1/chat/completions`（或 `/api/chat/completions`）请求的模型尚未加载时，代理先启动该模型，等待原生健康就绪，再转发原始请求。启动读取该模型保存的配置；流式请求立即返回 SSE 响应头并用标准注释心跳维持连接，就绪前不产生模型 token；并发冷请求共用同一实例，不串用其他模型配置。空闲模型保持驻留，由 `/api/engine/stop` 释放。`GET /v1/models` 也列出已保存但尚未加载的本机模型，带 `loaded:false`。
+- **按需加载与空闲卸载**：受管模式下外部 `POST /v1/chat/completions`（或 `/api/chat/completions`）请求的模型尚未加载时，代理先启动该模型，等待原生健康就绪，再转发原始请求。启动读取该模型保存的配置；流式请求立即返回 SSE 响应头并用标准注释心跳维持连接，就绪前不产生模型 token；并发冷请求共用同一实例，不串用其他模型配置。只有此路径新建的实例标记 `load_origin:"jit"`，显式 `/api/engine/start` 标记 `load_origin:"manual"`；JIT 请求复用已就绪的手动实例不会改变其来源。`GET /v1/models` 也列出已保存但尚未加载的本机模型，带 `loaded:false`。
+- **JIT 空闲 TTL**：`GET /api/engine/status` 的受管快照含 `jit:{auto_unload,idle_ttl_seconds}`（关闭时秒数为 `null`），每实例含 `load_origin`、`active_requests` 与有效 `idle_ttl_seconds`。请求从准入到最终响应块全程持有租约；并发活跃请求数为零、实例确实 `ready` 后，才从最后活动时刻起计算空闲时间。生成、流式传输、取消或客户端断开均不会让活跃请求被卸载。默认开启，空闲达到 3600 秒后后台清理按正式 stop 流程卸载，`stop_kind:"idle_ttl"`；关闭后保留当前模型，重新开启时按最新 TTL 判断。手动实例及仍为 loading/stopping 的实例不受淘汰；它与 LM Studio 在加载另一 JIT 模型前驱逐旧 JIT 模型的 Auto-Evict 预加载行为不同，本后端允许多个 JIT 实例各自驻留到 TTL。
 - “Remember settings”在手动加载面板勾选时保存该模型配置；不勾选则经 `load_config` 一次性覆盖，不改后端全局设置或其他模型回退值。
 - `POST /api/server/toggle`，`{enabled:boolean}` → 禁用后 `/v1/` 与对话端点返回 503，重新开启恢复。
 - `POST /api/shutdown` → 请求关闭自有后端。

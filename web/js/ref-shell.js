@@ -317,7 +317,7 @@
     return '更新源已配置，等待检查。';
   }
   function updatePopHTML() {
-    const s = AS.settings || {}, cfg = s.update || {}, r = s.checkResult, ver = AS.version || '0.1.0';
+    const s = AS.settings || {}, cfg = s.update || {}, r = s.checkResult, ver = AS.version || '0.1.1';
     const key = updateStatus();
     const head = '<div><div class="up-name">Aila Studio</div>' +
       '<div class="up-current">当前版本 ' + esc(ver) + (cfg.branch ? ' · ' + esc(cfg.branch) : '') + (cfg.repo_url ? ' · ' + esc(shortRepo(cfg.repo_url)) : '') + '</div></div>';

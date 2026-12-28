@@ -1,5 +1,5 @@
 #define MyAppName "Aila Studio"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #define MyAppPublisher "DeepSeek 智能体 & xiaoxinmeng"
 #define MyAppExeName "AilaStudio.exe"
 #define MyAppId "{{A6D1F4E2-8C39-4B7A-9E52-71C4D0B3F6A8}}"
@@ -20,14 +20,14 @@ DisableProgramGroupPage=no
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutDir}
-OutputBaseFilename=AilaStudio-0.1.0-win-x64-setup
+OutputBaseFilename=AilaStudio-0.1.1-win-x64-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-UninstallDisplayName=Aila Studio 0.1.0
+UninstallDisplayName=Aila Studio 0.1.1
 UninstallDisplayIcon={app}\AilaStudio.exe
 CloseApplications=yes
 CloseApplicationsFilter=AilaStudio.exe
@@ -38,10 +38,10 @@ AlwaysShowDirOnReadyPage=yes
 DirExistsWarning=no
 CreateUninstallRegKey=yes
 Uninstallable=yes
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.1.1.0
 VersionInfoProductName=Aila Studio
 VersionInfoDescription=Aila Studio local AI workbench
-VersionInfoProductVersion=0.1.0
+VersionInfoProductVersion=0.1.1
 VersionInfoCompany=DeepSeek 智能体 & xiaoxinmeng
 VersionInfoCopyright=Copyright (c) 2026 DeepSeek 智能体 and xiaoxinmeng
 SetupIconFile={#StageDir}\assets\aila.ico
@@ -123,4 +123,3 @@ begin
     end else Log('Aila Studio: preserving local data and logs');
   end;
 end;
-

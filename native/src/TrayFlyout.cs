@@ -27,11 +27,12 @@ namespace AiliNative
         private bool _activatedOnce;
         private bool _disposed;
         private bool _initializationStarted;
-        private Timer _motionTimer;
+        private Timer _fadeTimer;
+        private readonly Stopwatch _fadeClock = new Stopwatch();
         private bool _hiding;
-        private int _motionFrame;
-        private Point _restLocation;
-        private int _direction = 1;
+        private double _fadeFrom;
+        private const double FadeInMs = 150.0;
+        private const double FadeOutMs = 120.0;
         private readonly System.Threading.Tasks.TaskCompletionSource<bool> _readySource = new System.Threading.Tasks.TaskCompletionSource<bool>();
         private Timer _outsideTimer;
         private bool _outsideArmed;
@@ -71,42 +72,33 @@ namespace AiliNative
             if (!IsHandleCreated) { IntPtr ignored = Handle; }
         }
 
-        private void AnimatePage(string kind, int offset)
+
+        private void EnsureFadeTimer()
         {
-            try
-            {
-                if (_disposed || _web == null || _web.IsDisposed || _web.CoreWebView2 == null) return;
-                string script = "window.AilaTray && window.AilaTray.animate('" + kind + "'," + offset.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
-                var ignored = _web.CoreWebView2.ExecuteScriptAsync(script);
-            }
-            catch { }
+            if (_fadeTimer != null) return;
+            _fadeTimer = new Timer { Interval = 16 };
+            _fadeTimer.Tick += OnFadeTick;
         }
 
-        // Restore is already positioned and painted by the resident form. Move it a few pixels toward
-        // its resting place over eight frames while CSS fades the content. No new WebView is created.
-        public void ShowAnimated(Point restLocation, int enterOffsetY)
+        // The resident menu is already positioned and painted. Fade its entire native
+        // window in place; no slides, offsets or CSS animations run underneath.
+        public void ShowFaded(Point restLocation)
         {
             if (_disposed || IsDisposed) return;
-            _restLocation = restLocation;
-            _direction = enterOffsetY > 0 ? 1 : -1;
-            _hiding = false;
-            _motionFrame = 0;
-            Location = new Point(restLocation.X, restLocation.Y + enterOffsetY);
-            if (_motionTimer == null)
-            {
-                _motionTimer = new Timer();
-                _motionTimer.Interval = 15;
-                _motionTimer.Tick += OnMotionTick;
-            }
+            EnsureFadeTimer();
             if (_outsideTimer == null)
             {
                 _outsideTimer = new Timer { Interval = 24 };
                 _outsideTimer.Tick += OnOutsideTick;
             }
+            _hiding = false;
+            _fadeFrom = 0.0;
+            Opacity = 0.0;
+            Location = restLocation;
             _outsideArmed = false;
             Show();
-            AnimatePage("enter", enterOffsetY);
-            _motionTimer.Start();
+            _fadeClock.Restart();
+            _fadeTimer.Start();
             _outsideTimer.Start();
         }
 
@@ -119,42 +111,37 @@ namespace AiliNative
             if (!down) { _outsideArmed = true; return; }
             if (!_outsideArmed) return; // the release of the tray-opening right click arms detection
             Point pointer = Cursor.Position;
-            if (!Bounds.Contains(pointer)) DismissAnimated();
+            if (!Bounds.Contains(pointer)) DismissFaded();
         }
 
-        public void DismissAnimated()
+        public void DismissFaded()
         {
             if (_disposed || IsDisposed || !Visible || _hiding) return;
             _hiding = true;
-            _motionFrame = 0;
-            if (_motionTimer == null) return;
-            AnimatePage("leave", _direction);
-            _motionTimer.Start();
+            _fadeFrom = Opacity;
+            if (_fadeTimer == null) { Hide(); return; }
+            if (_outsideTimer != null) _outsideTimer.Stop();
+            _fadeClock.Restart();
+            _fadeTimer.Start();
         }
 
-        private void OnMotionTick(object sender, EventArgs e)
+        private void OnFadeTick(object sender, EventArgs e)
         {
-            _motionFrame++;
-            if (_hiding)
-            {
-                double t = Math.Min(1.0, _motionFrame / 7.0);
-                double eased = t * t;
-                Location = new Point(_restLocation.X, _restLocation.Y + (int)Math.Round(_direction * 5.0 * eased));
-                if (_motionFrame >= 7)
-                {
-                    _motionTimer.Stop();
-                    if (_outsideTimer != null) _outsideTimer.Stop();
-                    Hide();
-                    Action done = Dismissed;
-                    if (done != null) { try { done(); } catch { } }
-                }
-                return;
-            }
-            double p = Math.Min(1.0, _motionFrame / 8.0);
-            double outCubic = 1.0 - Math.Pow(1.0 - p, 3.0);
-            int remaining = (int)Math.Round(_direction * 8.0 * (1.0 - outCubic));
-            Location = new Point(_restLocation.X, _restLocation.Y + remaining);
-            if (_motionFrame >= 8) { _motionTimer.Stop(); Location = _restLocation; }
+            Timer timer = sender as Timer;
+            if (_disposed || IsDisposed || timer == null || !timer.Enabled) return;
+            double duration = _hiding ? FadeOutMs : FadeInMs;
+            double progress = Math.Min(1.0, _fadeClock.Elapsed.TotalMilliseconds / duration);
+            double eased = progress * progress * (3.0 - 2.0 * progress);
+            double target = _hiding ? 0.0 : 1.0;
+            Opacity = _fadeFrom + (target - _fadeFrom) * eased;
+            if (progress < 1.0) return;
+            Opacity = target;
+            timer.Stop();
+            if (!_hiding) return;
+            Hide();
+            Opacity = 0.0;
+            Action done = Dismissed;
+            if (done != null) { try { done(); } catch { } }
         }
 
         protected override CreateParams CreateParams
@@ -334,7 +321,7 @@ namespace AiliNative
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_activatedOnce && !_disposed && Visible && !IsDisposed) DismissAnimated();
+            if (_activatedOnce && !_disposed && Visible && !IsDisposed) DismissFaded();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -342,10 +329,10 @@ namespace AiliNative
             if (!_disposed && ReuseOnClose)
             {
                 e.Cancel = true;
-                DismissAnimated();
+                DismissFaded();
                 return;
             }
-            if (_motionTimer != null) { try { _motionTimer.Stop(); } catch { } }
+            if (_fadeTimer != null) { try { _fadeTimer.Stop(); } catch { } }
             if (_outsideTimer != null) { try { _outsideTimer.Stop(); } catch { } }
             base.OnFormClosing(e);
         }
@@ -354,7 +341,7 @@ namespace AiliNative
         {
             _disposed = true;
             _readySource.TrySetResult(false);
-            if (_motionTimer != null) { try { _motionTimer.Stop(); _motionTimer.Dispose(); } catch { } _motionTimer = null; }
+            if (_fadeTimer != null) { try { _fadeTimer.Stop(); _fadeTimer.Dispose(); } catch { } _fadeTimer = null; }
             if (_outsideTimer != null) { try { _outsideTimer.Stop(); _outsideTimer.Dispose(); } catch { } _outsideTimer = null; }
             try { _web.Dispose(); } catch { }
             base.OnFormClosed(e);

@@ -106,7 +106,7 @@ class GitUpdater:
             code, status, err = _git(['status', '--porcelain', '--untracked-files=no'], dest, 15)
             if code != 0: raise RuntimeError((err or '无法读取工作区状态')[:500])
             if status.strip() and not force: raise RuntimeError('工作区存在未提交修改，已停止拉取以避免覆盖本地改动')
-            code, out, err = _git(['fetch', 'origin', 'refs/heads/' + branch], dest, timeout=120)
+            code, out, err = _git(['fetch', url, 'refs/heads/' + branch], dest, timeout=120)
             if code != 0: raise RuntimeError((err or 'git fetch 失败')[:800])
             code, new, err = _git(['rev-parse', 'FETCH_HEAD'], dest, 10)
             if code != 0: raise RuntimeError((err or '无法解析远端提交')[:500])
@@ -116,7 +116,31 @@ class GitUpdater:
                 return {'ok': True, 'updated': False, 'changed': 0, 'previous': old[:12], 'current': old[:12], 'branch': branch, 'message': '本地分支已领先远端提交，无需拉取'}
             code, cnt, err = _git(['rev-list', '--count', old + '..' + new], dest, 15)
             code2, merge, err2 = _git(['merge', '--ff-only', 'FETCH_HEAD'], dest, 60)
-            if code2 != 0: raise RuntimeError('无法快进更新：' + (err2 or '')[:700])
+            if code2 != 0:
+                # Public 0.1.1 was published after an unrelated history rewrite. A clean
+                # legacy checkout cannot fast-forward; preserve it and clone the selected
+                # branch instead of leaving the updater permanently stuck. Never discard
+                # a dirty worktree or overwrite the backup.
+                incompatible = any(token in (err2 or '').lower() for token in ('unrelated histories', 'not possible to fast-forward'))
+                if not incompatible: raise RuntimeError('无法快进更新：' + (err2 or '')[:700])
+                stamp = time.strftime('%Y%m%d-%H%M%S')
+                backup = dest.with_name(dest.name + '.backup-' + stamp)
+                suffix = 1
+                while backup.exists(): backup = dest.with_name(dest.name + '.backup-' + stamp + '-' + str(suffix)); suffix += 1
+                try:
+                    os.replace(str(dest), str(backup))
+                    clone_code, _, clone_err = _git(['clone', '--branch', branch, '--single-branch', url, str(dest)], timeout=180)
+                    if clone_code != 0: raise RuntimeError((clone_err or '克隆替换副本失败')[:800])
+                    read_code, head, read_err = _git(['rev-parse', 'HEAD'], dest, 15)
+                    if read_code != 0 or not head.strip(): raise RuntimeError((read_err or '替换后无法读取提交')[:500])
+                except Exception:
+                    # Keep the original checkout recoverable at its backup path. If a
+                    # partial clone was created, move it aside rather than deleting it.
+                    if backup.exists():
+                        if dest.exists(): os.replace(str(dest), str(dest.with_name(dest.name + '.failed-' + stamp)))
+                        os.replace(str(backup), str(dest))
+                    raise
+                return {'ok': True, 'updated': True, 'replaced_checkout': True, 'changed': None, 'previous': old[:12], 'current': head.strip()[:12], 'backup': str(backup), 'branch': branch, 'message': '旧更新副本的历史与远端不兼容，已保留备份并重新克隆源码；当前安装版本未替换，部署并重启后生效'}
             code3, head, err3 = _git(['rev-parse', 'HEAD'], dest, 15)
             if code3 != 0 or not head.strip(): raise RuntimeError((err3 or '拉取后无法读取本地提交')[:500])
             head = head.strip()
@@ -226,7 +250,7 @@ def scan_library(models_root, configured_model='', draft_model='', downloads_dir
 def _hf_get(path, timeout=8, max_bytes=3_000_000):
     import urllib.request, urllib.parse, urllib.error
     url = 'https://huggingface.co' + path
-    req = urllib.request.Request(url, headers={'User-Agent': 'AilaStudio/0.1.0', 'Accept': 'application/json'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'AilaStudio/0.1.1', 'Accept': 'application/json'})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(max_bytes)
@@ -272,7 +296,7 @@ def hf_model(repo):
     readme = ''
     try:
         import urllib.request
-        req = urllib.request.Request('https://huggingface.co/' + name + '/raw/main/README.md', headers={'User-Agent': 'AilaStudio/0.1.0'})
+        req = urllib.request.Request('https://huggingface.co/' + name + '/raw/main/README.md', headers={'User-Agent': 'AilaStudio/0.1.1'})
         with urllib.request.urlopen(req, timeout=8) as resp:
             readme = resp.read(160000).decode('utf-8', 'replace')
         # strip YAML front matter for display

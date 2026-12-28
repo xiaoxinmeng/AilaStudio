@@ -66,6 +66,41 @@
   };
   AS.applyPrefs();
 
+  /* ---------- JIT idle-unload settings: backend is authoritative ---------- */
+  const JitSettings = window.AilaJitSettings || null;
+  let jitController = null;
+  function jitSyncControls(view) {
+    const root = $('#settingsBody');
+    if (!root || S.page !== 'developer' || !view) return;
+    const toggle = $('[data-pref="jitEnabled"]', root), ttl = $('[data-pref-num="jitTTL"]', root);
+    if (!toggle && !ttl) return;
+    if (toggle) { toggle.checked = !!view.enabled; toggle.disabled = !!view.busy; toggle.setAttribute('aria-disabled', String(!!view.busy)); }
+    if (ttl) {
+      ttl.value = view.ttlMinutes;
+      ttl.disabled = !!view.busy || !view.enabled;
+      ttl.setAttribute('aria-disabled', String(ttl.disabled));
+      const box = ttl.closest('.ref-num');
+      if (box) { box.classList.toggle('is-disabled', ttl.disabled); box.title = ttl.disabled ? t('settings.developer.jitTtlDisabled') : ''; }
+    }
+  }
+  function ensureJitController() {
+    if (!JitSettings) return null;
+    if (!jitController) jitController = JitSettings.createController({
+      initial: { enabled: state.prefs.jitEnabled, ttlMinutes: state.prefs.jitTTL },
+      api: function (url, init) { return AS.api(url, init); },
+      onChange: function (view) {
+        state.prefs.jitEnabled = view.enabled; state.prefs.jitTTL = view.ttlMinutes; AS.saveNow();
+        jitSyncControls(view);
+      },
+      notify: function (kind, error) {
+        AS.toast(t(kind === 'save' ? 'settings.developer.jitSaveFailed' : 'settings.developer.jitLoadFailed'), 'error', 5000);
+        console.warn('Aila JIT settings ' + kind + ' failed:', error && error.message || error);
+      }
+    });
+    return jitController;
+  }
+  AS.loadJitSettings = function () { const controller = ensureJitController(); return controller ? controller.load() : Promise.resolve(null); };
+
   /* ---------- behaviour wrappers that back real settings ---------- */
   // app.js/ref-chat.js load after this module and replace these entry points.
   // Keep the wrappers as named functions so installSettingsWrappers can bind
@@ -206,6 +241,7 @@
     updateNavActive();
     const titleEl = $('#setTitle'); if (titleEl) titleEl.textContent = pageTitle(page);
     if (page === 'general') AS.loadUpdateConfig();
+    else if (page === 'developer') AS.loadJitSettings();
     else if (page === 'runtime' || page === 'hardware') { AS.fetchSystem(); AS.loadUpdateConfig(); }
     AS.paintSettings(true);
   }
@@ -222,6 +258,7 @@
     bindShell();
     AS.paintSettings(true);
     if (target === 'general') AS.loadUpdateConfig();
+    else if (target === 'developer') AS.loadJitSettings();
     else if (target === 'runtime' || target === 'hardware') { AS.fetchSystem(); AS.loadUpdateConfig(); }
     setTimeout(function () { const b = $('#settingsBody'); if (b && !b.contains(document.activeElement)) b.focus({ preventScroll: true }); }, 40);
   };
@@ -583,7 +620,7 @@
     return section(esc(t('settings.developer.section.mode')),
       card(row(esc(t('settings.developer.mode')), segFor('developerMode', [['false', t('settings.developer.modeOff')], ['true', t('settings.developer.modeOn')]], { blue: true, label: t('settings.developer.modeAria') }), { desc: esc(t('settings.developer.modeDesc')) }))
     ) +
-    section(esc(t('settings.developer.section.jit')) + ' ' + pendingBadge(t('settings.developer.jitPending')),
+    section(esc(t('settings.developer.section.jit')),
       card(
         row(esc(t('settings.developer.jitEnabled')), switchFor('jitEnabled', t('settings.developer.jitEnabledAria')), { desc: esc(t('settings.developer.jitEnabledDesc')) }) +
         row(esc(t('settings.developer.jitTtl')), numberFor('jitTTL', { min: 1, max: 1440, unit: t('settings.developer.jitTtlUnit'), label: t('settings.developer.jitTtl'), disabled: !state.prefs.jitEnabled, disabledHint: t('settings.developer.jitTtlDisabled') }), { desc: esc(t('settings.developer.jitTtlDesc')) })
@@ -597,7 +634,7 @@
   function bindDeveloper(root) {
     if (window.AilaDeveloperRuntime) window.AilaDeveloperRuntime.bind(root);
     if (window.AilaDeveloperExperimental) window.AilaDeveloperExperimental.bind(root);
-    // TTL only applies when JIT auto-evict is enabled; keep the dependent field in sync immediately.
+    // TTL only applies while idle auto-unload is enabled. Saves are authoritative on the backend.
     const jitToggle = $('[data-pref="jitEnabled"]', root), jitTTL = $('[data-pref-num="jitTTL"]', root);
     function paintJitDependency() {
       if (!jitTTL) return;
@@ -605,8 +642,16 @@
       jitTTL.disabled = !enabled; jitTTL.setAttribute('aria-disabled', String(!enabled));
       if (box) { box.classList.toggle('is-disabled', !enabled); box.title = enabled ? '' : t('settings.developer.jitTtlDisabled'); }
     }
-    if (jitToggle) jitToggle.addEventListener('change', paintJitDependency);
-    paintJitDependency();
+    if (jitToggle) jitToggle.addEventListener('change', function () {
+      const controller = ensureJitController();
+      if (controller) controller.save(!!jitToggle.checked, state.prefs.jitTTL);
+    });
+    if (jitTTL) jitTTL.addEventListener('change', function () {
+      const controller = ensureJitController();
+      if (controller) controller.save(!!state.prefs.jitEnabled, jitTTL.value);
+    });
+    const jit = ensureJitController();
+    if (jit) jitSyncControls(jit.snapshot()); else paintJitDependency();
     const se = $('#setServerEnabled', root);
     if (se) se.onchange = async function () {
       se.disabled = true;

@@ -8,6 +8,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -23,9 +24,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyDescription("Aila Studio local AI workbench")]
 [assembly: AssemblyCompany("DeepSeek 智能体 & xiaoxinmeng")]
 [assembly: AssemblyProduct("Aila Studio")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
-[assembly: AssemblyInformationalVersion("0.1.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyInformationalVersion("0.1.1")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 DeepSeek 智能体 and xiaoxinmeng")]
 
 namespace AiliNative
@@ -184,7 +185,7 @@ namespace AiliNative
         public void Write(string message)
         {
             string safe = message == null ? "" : message.Replace("\r", " ").Replace("\n", " ");
-            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " " + safe;
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + " " + safe;
             lock (_gate)
             {
                 try { File.AppendAllText(_path, line + Environment.NewLine, new UTF8Encoding(false)); } catch { }
@@ -375,6 +376,7 @@ namespace AiliNative
 
     internal sealed class MainForm : Form
     {
+        private static readonly Stopwatch StartupClock = Stopwatch.StartNew();
         private readonly AppPaths _paths = new AppPaths();
         private readonly ClientLog _log;
         private readonly ClientLog _serverLaunchLog;
@@ -409,6 +411,9 @@ namespace AiliNative
         private bool _engineManaged;
         private bool _engineOwned;
         private bool _bootSettled;
+        private bool _webRevealed;
+        private bool _mainNavigationStarted;
+        private Task _mainWebWarmTask;
         private bool _apiEnabled = true;
         private string _engineState = "";
         private string _engineFailureDetail = "";
@@ -420,11 +425,12 @@ namespace AiliNative
 
         public MainForm()
         {
+            StartupClock.Restart();
             _log = new ClientLog(_paths.LogPath);
             _serverLaunchLog = new ClientLog(Path.Combine(Path.GetDirectoryName(_paths.LogPath), "server-launch.log"));
             try { _token = File.ReadAllText(_paths.Combine("server\\token.txt"), Encoding.UTF8).Trim(); } catch { _token = ""; }
-            _log.Write("boot pid=" + Process.GetCurrentProcess().Id + " package=" + _paths.PackageDir + " port=" + _paths.Port.ToString());
-            Text = "Aila Studio 0.1.0";
+            _log.Write("boot pid=" + Process.GetCurrentProcess().Id + " package=" + _paths.PackageDir + " port=" + _paths.Port.ToString() + " elapsedMs=" + StartupClock.ElapsedMilliseconds);
+            Text = "Aila Studio 0.1.1";
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(1360, 900);
             MinimumSize = new Size(900, 600);
@@ -460,7 +466,7 @@ namespace AiliNative
             _trayTimer.Start();
             FormClosing += OnFormClosing;
             Resize += delegate(object s, EventArgs e) { NotifyWindowState(); };
-            Shown += delegate(object s, EventArgs e) { var ignoredTrayWarm = WarmTrayPopupAsync(); BeginInvoke(new Action(delegate { var ignored = BootAsync(); })); };
+            Shown += delegate(object s, EventArgs e) { BeginInvoke(new Action(delegate { var ignored = BootAsync(); })); };
         }
 
         private string MutexName()
@@ -536,23 +542,33 @@ namespace AiliNative
                     _log.Write("managed engine disabled; backend will run in unmanaged mode");
                 }
 
-                ApiJson current = await RequestAsync(_paths.StudioBaseUrl + "/api/health", "GET", null, 1200, _token);
-                if (!IsAili(current)) current = await RequestAsync(_paths.StudioBaseUrl + "/api/version", "GET", null, 1200, _token);
-                if (IsAili(current))
+                // A refused loopback connection is immediate. Avoid paying two full HTTP timeouts
+                // on every normal launcher-owned start; only authenticate an occupied port.
+                if (IsLoopbackPortAccepting(_paths.Port, 80))
                 {
-                    _log.Write("attach existing Aila Studio service only; no shutdown");
-                    await AfterStudioReady(false);
-                    return;
-                }
-                if (current.Code > 0)
-                {
-                    _log.Write("port conflict code=" + current.Code + " body=" + Json.BodySummary(current.Body));
-                    ShowFatal("端口 " + _paths.Port.ToString() + " 已被其他服务占用或不是 Aila Studio。为避免误伤，壳不会关闭它。");
-                    return;
+                    ApiJson current = await RequestAsync(_paths.StudioBaseUrl + "/api/health", "GET", null, 350, _token);
+                    if (!IsAili(current)) current = await RequestAsync(_paths.StudioBaseUrl + "/api/version", "GET", null, 350, _token);
+                    if (IsAili(current))
+                    {
+                        _log.Write("attach existing Aila Studio service only; no shutdown");
+                        await AfterStudioReady(false);
+                        return;
+                    }
+                    if (current.Code > 0)
+                    {
+                        _log.Write("port conflict code=" + current.Code + " body=" + Json.BodySummary(current.Body));
+                        ShowFatal("端口 " + _paths.Port.ToString() + " 已被其他服务占用或不是 Aila Studio。为避免误伤，壳不会关闭它。");
+                        return;
+                    }
                 }
 
                 SetStatus("正在启动本地 Aila Studio 服务…");
+                // Warm Chromium while Python imports; never wait for the web engine before spawning the backend.
+                var ignoredEnvironmentWarm = EnsureWebEnvironmentAsync();
                 if (!StartPython()) { ShowFatal("Aila Studio 服务启动失败，详情见 logs\\client.log。"); return; }
+                // Create the real main WebView now, while Python is importing. A disposable
+                // launch canvas warms its renderer and keeps the window branded without white.
+                _mainWebWarmTask = PrepareMainWebViewAsync();
                 bool ready = await WaitForStudioAsync();
                 if (!ready)
                 {
@@ -573,6 +589,21 @@ namespace AiliNative
                 _bootSettled = true;
                 var ignored = RefreshTrayStateAsync();
             }
+        }
+
+        private static bool IsLoopbackPortAccepting(int port, int timeoutMs)
+        {
+            try
+            {
+                using (TcpClient client = new TcpClient(AddressFamily.InterNetwork))
+                {
+                    IAsyncResult pending = client.BeginConnect(IPAddress.Loopback, port, null, null);
+                    if (!pending.AsyncWaitHandle.WaitOne(timeoutMs)) return false;
+                    client.EndConnect(pending);
+                    return true;
+                }
+            }
+            catch { return false; }
         }
 
         private static bool IsAili(ApiJson response)
@@ -684,7 +715,9 @@ namespace AiliNative
                 SetStatus("正在等待 Aila Studio 服务就绪… " + Math.Max(1, elapsed / 1000) + "/" + (StudioReadyBudgetMs / 1000));
                 if (clock.ElapsedMilliseconds >= StudioReadyBudgetMs) break;
                 remaining = Math.Max(0, StudioReadyBudgetMs - (int)clock.ElapsedMilliseconds);
-                if (remaining > 0) await Task.Delay(Math.Min(500, remaining));
+                // Poll briskly while Python imports, then relax to avoid needless wakeups.
+                int backoff = attempt < 15 ? 60 : 220;
+                if (remaining > 0) await Task.Delay(Math.Min(backoff, remaining));
                 attempt++;
             }
             if (!_shutdownRequested) _log.Write("server readiness timeout after " + clock.ElapsedMilliseconds + " ms");
@@ -823,7 +856,11 @@ namespace AiliNative
             if (_webEnvironment != null) return Task.FromResult(_webEnvironment);
             if (_webEnvironmentTask == null)
             {
-                _webEnvironmentTask = CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, null);
+                // Startup must finish even when the app is briefly covered by another window.
+                // Scope these flags to our embedded WebView process; do not touch browser policies.
+                CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions("--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling");
+                _log.Write("webview environment warm begin elapsedMs=" + StartupClock.ElapsedMilliseconds);
+                _webEnvironmentTask = CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, options);
             }
             return AwaitWebEnvironmentAsync(_webEnvironmentTask);
         }
@@ -846,34 +883,95 @@ namespace AiliNative
         [MethodImpl(MethodImplOptions.NoInlining)]
         private async Task<bool> TryShowWebViewAsync()
         {
+            if (_mainWebWarmTask == null) _mainWebWarmTask = PrepareMainWebViewAsync();
+            await _mainWebWarmTask;
+            if (_web == null || _web.IsDisposed || _web.CoreWebView2 == null) return false;
+            if (!_mainNavigationStarted)
+            {
+                _mainNavigationStarted = true;
+                _log.Write("main studio navigation requested elapsedMs=" + StartupClock.ElapsedMilliseconds);
+                _web.CoreWebView2.Navigate(_paths.StudioBaseUrl + "/");
+                var ignoredReveal = RevealWebFallbackAsync();
+            }
+            return true;
+        }
+
+        private async Task RevealWebFallbackAsync()
+        {
+            try
+            {
+                // Safety valve only: normal handoff is the page reporting its fully hydrated paint.
+                await Task.Delay(15000);
+                if (!_closing && !IsDisposed && !_webRevealed) RevealWeb("ready-timeout");
+            }
+            catch { }
+        }
+
+        private async Task PrepareMainWebViewAsync()
+        {
             WebView2 web = new WebView2();
             web.Dock = DockStyle.Fill;
+            web.BackColor = Color.FromArgb(241, 241, 244);
             web.DefaultBackgroundColor = Color.FromArgb(241, 241, 244);
-            CoreWebView2Environment env = await EnsureWebEnvironmentAsync();
-            await web.EnsureCoreWebView2Async(env);
-            if (IsDisposed) { web.Dispose(); return true; }
-            CoreWebView2 core = web.CoreWebView2;
-            core.Settings.IsStatusBarEnabled = false;
-            // Microsoft-documented WebView2 draggable regions: CSS app-region: drag/no-drag.
-            // Must be set before navigation so the page receives native drag and double-click.
-            core.Settings.IsNonClientRegionSupportEnabled = true;
-            core.Settings.AreDevToolsEnabled = false;
-            if (!String.IsNullOrEmpty(_token))
+            try
             {
-                // Only the top-level local Studio document receives the token, before any page script runs.
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(BuildTokenInjectionScript(_token, _paths.StudioBaseUrl));
-                if (IsDisposed || _closing) { web.Dispose(); return true; }
+                CoreWebView2Environment env = await EnsureWebEnvironmentAsync();
+                await web.EnsureCoreWebView2Async(env);
+                if (IsDisposed || _closing || _shutdownRequested) { web.Dispose(); return; }
+                CoreWebView2 core = web.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsNonClientRegionSupportEnabled = true;
+                core.Settings.AreDevToolsEnabled = false;
+                if (!String.IsNullOrEmpty(_token))
+                {
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync(BuildTokenInjectionScript(_token, _paths.StudioBaseUrl));
+                    if (IsDisposed || _closing || _shutdownRequested) { web.Dispose(); return; }
+                }
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.NavigationStarting += OnNavigationStarting;
+                core.NavigationCompleted += OnMainNavigationCompleted;
+                core.NewWindowRequested += OnNewWindowRequested;
+                _web = web;
+                Controls.Add(web);
+                // Keep one continuous native animation in front while the real page warms
+                // behind it. Never swap to an intermediate canvas or reveal partial UI.
+                if (!_splash.IsDisposed) _splash.BringToFront();
+                _log.Write("main webview warming behind native splash elapsedMs=" + StartupClock.ElapsedMilliseconds);
+                                const string canvas = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Aila Studio</title><style>html,body{height:100%;margin:0;background:#f1f1f4}body{display:grid;place-items:center}svg{width:58px;height:58px;filter:drop-shadow(0 5px 12px rgba(65,58,116,.16))}</style></head><body><svg viewBox='0 0 64 64' xmlns='http://www.w3.org/2000/svg'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop stop-color='#7766e8'/><stop offset='1' stop-color='#5451bd'/></linearGradient></defs><rect x='2' y='2' width='60' height='60' rx='18' fill='url(#g)' stroke='#fff' stroke-width='1.5'/><path d='M18 47L32 16L46 47M23 38H41' stroke='#fff' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg></body></html>";
+                core.NavigateToString(canvas);
             }
-            core.WebMessageReceived += OnWebMessageReceived;
-            core.NavigationStarting += OnNavigationStarting;
-            core.NewWindowRequested += OnNewWindowRequested;
-            core.Navigate(_paths.StudioBaseUrl + "/");
-            if (!_splash.IsDisposed) _splash.Dispose();
-            Controls.Clear();
-            Controls.Add(web);
-            _web = web;
-            var ignoredWarm = WarmTrayPopupAsync();
-            return true;
+            catch
+            {
+                web.Dispose();
+                throw;
+            }
+        }
+
+        private async Task DeferredWarmTrayAsync()
+        {
+            try
+            {
+                await Task.Delay(1200);
+                if (!_closing && !IsDisposed) await WarmTrayPopupAsync();
+            }
+            catch { }
+        }
+
+        private void RevealWeb(string reason)
+        {
+            if (_webRevealed || _closing || IsDisposed) return;
+            _webRevealed = true;
+            try
+            {
+                if (!_splash.IsDisposed) _splash.Dispose();
+                if (_web != null && !_web.IsDisposed)
+                {
+                    _web.Visible = true;
+                    _web.BringToFront();
+                }
+                _log.Write("startup reveal reason=" + reason + " elapsedMs=" + StartupClock.ElapsedMilliseconds);
+            }
+            catch (Exception ex) { _log.Write("startup reveal failed " + ex.GetType().Name + ": " + ex.Message); }
         }
 
         private async Task WarmTrayPopupAsync()
@@ -946,9 +1044,15 @@ namespace AiliNative
         {
             if (e == null || String.IsNullOrEmpty(e.Uri)) return;
             if (String.Equals(e.Uri, "about:blank", StringComparison.OrdinalIgnoreCase)) return;
-            if (IsTrustedStudioUri(e.Uri)) return;
+            if (IsTrustedStudioUri(e.Uri)) { _log.Write("main navigation starting elapsedMs=" + StartupClock.ElapsedMilliseconds); return; }
             e.Cancel = true;
             _log.Write("blocked webview navigation to untrusted origin");
+        }
+
+        private void OnMainNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            _log.Write("main navigation completed success=" + e.IsSuccess + " status=" + e.WebErrorStatus + " elapsedMs=" + StartupClock.ElapsedMilliseconds);
+            if (!e.IsSuccess && _mainNavigationStarted && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) RevealWeb("navigation-failed");
         }
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
@@ -1033,7 +1137,9 @@ namespace AiliNative
             if (e == null || !IsTrustedStudioUri(e.Source)) return;
             string message;
             try { message = e.TryGetWebMessageAsString(); } catch { return; }
-            if (message == "aila:window:ready") NotifyWindowState();
+            if (message == "aila:window:ready") { _log.Write("main web window message ready elapsedMs=" + StartupClock.ElapsedMilliseconds); NotifyWindowState(); }
+            else if (message != null && message.StartsWith("aila:app:interactive", StringComparison.Ordinal)) { _log.Write("main web reported ready elapsedMs=" + StartupClock.ElapsedMilliseconds + " pageMs=" + message.Substring(message.LastIndexOf(':') + 1)); var ignoredWarm = DeferredWarmTrayAsync(); RevealWeb("web-ready"); }
+            else if (message != null && message.StartsWith("aila:app:failed", StringComparison.Ordinal)) { _log.Write("main web reported startup failure elapsedMs=" + StartupClock.ElapsedMilliseconds); RevealWeb("web-boot-failed"); }
             else if (message == "aila:window:minimize") WindowState = FormWindowState.Minimized;
             else if (message == "aila:window:toggle-maximize") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
             else if (message == "aila:window:close") Close();
@@ -1073,7 +1179,18 @@ namespace AiliNative
         private void ShowFatal(string text)
         {
            _log.Write("fatal: " + text);
-            try { if (_splash.InvokeRequired) _splash.BeginInvoke(new Action(delegate { _splash.ShowError(text); })); else _splash.ShowError(text); } catch { }
+             try
+             {
+                 if (IsHandleCreated && InvokeRequired) { BeginInvoke(new Action(delegate { ShowFatal(text); })); return; }
+                 if (_splash != null && !_splash.IsDisposed && !_webRevealed)
+                 {
+                     if (_splash.InvokeRequired) _splash.BeginInvoke(new Action(delegate { _splash.ShowError(text); })); else _splash.ShowError(text);
+                     return;
+                 }
+                 // The launch canvas may already have replaced the GDI splash; fatal errors must still be visible.
+                 MessageBox.Show(this, text, "Aila Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+             }
+             catch (Exception ex) { _log.Write("fatal display failed " + ex.GetType().Name + ": " + ex.Message); }
         }
 
         private void RestoreFromTray()
@@ -1136,10 +1253,9 @@ namespace AiliNative
                     }
                 }
                 PositionTrayPopup(popup);
-                int enterOffset = popup.Top < Cursor.Position.Y ? 8 : -8;
                 Point resting = popup.Location;
-                popup.ShowAnimated(resting, enterOffset);
-                _log.Write("tray menu shown reused=" + reused.ToString() + " animated=true responseMs=" + _trayOpenWatch.Elapsed.TotalMilliseconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
+                popup.ShowFaded(resting);
+                _log.Write("tray menu shown reused=" + reused.ToString() + " fade=true responseMs=" + _trayOpenWatch.Elapsed.TotalMilliseconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " bounds=" + popup.Bounds.Width.ToString() + "x" + popup.Bounds.Height.ToString() + " dpi=" + popup.DeviceDpi.ToString());
                 await refresh;
             }
             catch (Exception ex)
@@ -1181,7 +1297,7 @@ namespace AiliNative
         private void OnTrayPopupDismissed()
         {
             _trayPopupClosedAt = DateTime.UtcNow;
-            _log.Write("tray menu hidden animated=true");
+            _log.Write("tray menu hidden fade=true");
         }
 
         private void CloseTrayPopup()
@@ -1190,7 +1306,7 @@ namespace AiliNative
             if (popup == null || popup.IsDisposed) { _trayPopup = null; return; }
             // Closing is only a dismissal: keep the same warmed WebView for the next right-click.
             // Dropping the reference here forced the next click to rebuild WebView2 from scratch.
-            if (popup.ReuseOnClose) { popup.DismissAnimated(); return; }
+            if (popup.ReuseOnClose) { popup.DismissFaded(); return; }
             try { popup.Close(); } catch { }
             _trayPopup = null;
         }

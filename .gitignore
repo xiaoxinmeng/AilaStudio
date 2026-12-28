@@ -1,5 +1,6 @@
 # Generated native output and bundled runtime
 native/build/
+native/build-startup/
 AilaStudio.exe
 *.dll
 *.pdb

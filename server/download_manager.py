@@ -37,7 +37,7 @@ HF_MIRROR_HOSTS = frozenset({
     "www.hf-mirror.com",
     "cdn-lfs.hf-mirror.com",
 })
-USER_AGENT = "AilaStudio/0.1.0"
+USER_AGENT = "AilaStudio/0.1.1"
 CHUNK_SIZE = 256 * 1024
 PROGRESS_SAVE_INTERVAL = 2.0
 SPEED_WINDOW = 5.0

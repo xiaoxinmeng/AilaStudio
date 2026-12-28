@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Windows.Forms;
 
@@ -15,6 +16,9 @@ namespace AiliNative
         private string _status = "正在启动…";
         private bool _failed;
         private bool _tickerDisposed;
+        private Bitmap _staticFrame;
+        private Size _staticSize;
+        private string _staticStatus;
 
         private static readonly Color Canvas = Color.FromArgb(241, 241, 244);
         private static readonly Color Ink = Color.FromArgb(25, 25, 31);
@@ -66,6 +70,7 @@ namespace AiliNative
             if (disposing && !_tickerDisposed)
             {
                 _tickerDisposed = true;
+                if (_staticFrame != null) { _staticFrame.Dispose(); _staticFrame = null; }
                 _ticker.Tick -= OnTick;
                 _ticker.Stop();
                 _ticker.Dispose();
@@ -103,14 +108,30 @@ namespace AiliNative
             base.OnPaint(e);
             int width = ClientSize.Width, height = ClientSize.Height;
             if (width < 2 || height < 2) return;
-            Graphics g = e.Graphics;
+            float t = _clock.ElapsedMilliseconds / 1000f;
+            // Intro lasts a third of a second. After that cache the expensive static
+            // vector/text layer and repaint only the small moving packet at 30 Hz.
+            if (_failed || t < .36f) { RenderFrame(e.Graphics, width, height, t, true); return; }
+            if (_staticFrame == null || _staticSize.Width != width || _staticSize.Height != height || _staticStatus != _status)
+            {
+                if (_staticFrame != null) _staticFrame.Dispose();
+                _staticFrame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                _staticSize = new Size(width, height);
+                _staticStatus = _status;
+                using (Graphics cacheGraphics = Graphics.FromImage(_staticFrame)) RenderFrame(cacheGraphics, width, height, 1f, false);
+            }
+            e.Graphics.DrawImageUnscaled(_staticFrame, 0, 0);
+            RenderPacket(e.Graphics, width, height, t);
+        }
+
+        private void RenderFrame(Graphics g, int width, int height, float t, bool drawPacket)
+        {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(Canvas);
 
-            float t = _clock.ElapsedMilliseconds / 1000f;
             float s = Math.Max(.72f, Math.Min(1.85f, Math.Min(width / 1280f, height / 820f)));
             float cx = width / 2f, cy = height * .418f;
             float markIn = EaseOut(Range(t, 0f, .18f));
@@ -162,20 +183,28 @@ namespace AiliNative
                 }
             }
 
-            if (!_failed && progressIn > .001f)
+            if (drawPacket && !_failed && progressIn > .001f)
             {
                 float tw = 184f * s, th = 3f * s, tx = cx - tw / 2f, ty = cy + 176f * s;
                 using (GraphicsPath track = Rounded(new RectangleF(tx, ty, tw, th), th / 2f))
                 using (SolidBrush tb = new SolidBrush(Color.FromArgb((int)(255f * progressIn), Track))) g.FillPath(tb, track);
-                float pw = 64f * s;
-                float phase = (t % 1.8f) / 1.8f;
-                float px = tx - pw + EaseInOut(phase) * (tw + pw);
-                GraphicsState rail = g.Save();
-                using (GraphicsPath clip = Rounded(new RectangleF(tx, ty, tw, th), th / 2f)) g.SetClip(clip, CombineMode.Intersect);
-                using (GraphicsPath packet = Rounded(new RectangleF(px, ty, pw, th), th / 2f))
-                using (SolidBrush pb = new SolidBrush(Color.FromArgb((int)(235f * progressIn), Cobalt))) g.FillPath(pb, packet);
-                g.Restore(rail);
             }
+        }
+
+        private void RenderPacket(Graphics g, int width, int height, float t)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float s = Math.Max(.72f, Math.Min(1.85f, Math.Min(width / 1280f, height / 820f)));
+            float cx = width / 2f, cy = height * .418f;
+            float tw = 184f * s, th = 3f * s, tx = cx - tw / 2f, ty = cy + 176f * s;
+            float pw = 64f * s;
+            float phase = (t % 1.8f) / 1.8f;
+            float px = tx - pw + EaseInOut(phase) * (tw + pw);
+            GraphicsState rail = g.Save();
+            using (GraphicsPath clip = Rounded(new RectangleF(tx, ty, tw, th), th / 2f)) g.SetClip(clip, CombineMode.Intersect);
+            using (GraphicsPath packet = Rounded(new RectangleF(px, ty, pw, th), th / 2f))
+            using (SolidBrush pb = new SolidBrush(Color.FromArgb(235, Cobalt))) g.FillPath(pb, packet);
+            g.Restore(rail);
         }
     }
 }

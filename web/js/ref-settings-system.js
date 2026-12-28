@@ -26,7 +26,7 @@
   function sysInfo() { return settingsState().sys || null; }
   function sysError() { return settingsState().sysError || ''; }
   function engine() { return AS.engine || {}; }
-  function version() { return AS.version || '0.1.0'; }
+  function version() { return AS.version || '0.1.1'; }
   function bytes(n) { return AS.bytes ? AS.bytes(n) : String(n || 0) + ' B'; }
   function clamp(n, lo, hi) { n = Number(n); if (!isFinite(n)) n = lo; return Math.max(lo, Math.min(hi, Math.round(n))); }
   function modelList() { return (AS.lib && AS.lib.models) || []; }

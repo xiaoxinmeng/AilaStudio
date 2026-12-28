@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const AS = window.AS, state = AS.state, $ = AS.$, $$ = AS.$$, icon = AS.icon, esc = AS.esc;
-  AS.version = '0.1.0';
+  AS.version = '0.1.1';
   AS.logs = []; AS._logLast = 0;
   AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], instances: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
   AS.server = { base_url: 'http://127.0.0.1:' + (location.port || '8134') };
@@ -24,6 +24,18 @@
     document.body.dataset.view = view;
     $$('#topTabs .tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
     const db = $('#discoverBtn'); if (db) db.classList.toggle('is-active', view === 'discover');
+    const renderer = { server: 'renderServer', library: 'renderLibrary', discover: 'renderDiscover' }[view];
+    if (renderer && typeof AS[renderer] !== 'function' && window.AilaDeferredReady && !deferredInstalled) {
+      const fallback = (error) => {
+        if (error) console.error('Aila Studio deferred view failed:', error);
+        if (state.view === view) AS.showView('chat');
+        if (AS.toast) AS.toast('界面扩展载入失败，已返回聊天。', 'warn', 4000);
+      };
+      return window.AilaDeferredReady.then(() => {
+        if (typeof AS[renderer] === 'function') return AS.showView(view);
+        fallback(new Error('deferred renderer missing: ' + renderer));
+      }).catch(fallback);
+    }
     if (view === 'chat') { AS.renderChat(); AS.renderSidebar(); }
     else if (view === 'server') { AS.renderServer(); AS.renderSidebar(); }
     else if (view === 'library') { if (!AS.lib.loaded) AS.fetchLibrary(); else AS.renderLibrary(); }
@@ -288,12 +300,77 @@
     bridge.postMessage('aila:window:ready');
   }
   initWindowChrome();
+  function notifyNativeInteractive() {
+    try { const bridge = window.chrome && window.chrome.webview; if (bridge && window.top === window.self) bridge.postMessage('aila:app:interactive:' + ((window.AilaStartup && window.AilaStartup.interactiveAt) || Math.round(performance.now() * 10) / 10)); } catch (_) {}
+  }
+  function notifyNativeFailure() {
+    try { const bridge = window.chrome && window.chrome.webview; if (bridge && window.top === window.self) bridge.postMessage('aila:app:failed'); } catch (_) {}
+  }
+
+  /* ---------- progressive secondary features ---------- */
+  // Basic chat is complete in aila.boot.js. Settings and other views live in a
+  // separate versioned file so parsing them never delays the first input.
+  let deferredLoading = null, deferredInstalled = false;
+  function loadDeferredFeatures() {
+    if (deferredLoading) return deferredLoading;
+    deferredLoading = new Promise((resolve, reject) => {
+      const meta = document.querySelector('meta[name="aila-deferred-bundle"]');
+      const src = meta && meta.content;
+      if (!src) { reject(new Error('deferred bundle is not configured')); return; }
+      const script = document.createElement('script');
+      script.src = src; script.async = true; script.dataset.ailaDeferred = 'js';
+      script.onload = () => {
+        try {
+          if (typeof AS.installSettingsWrappers === 'function') AS.installSettingsWrappers();
+          if (typeof AS.refreshUpdatePill === 'function') AS.refreshUpdatePill();
+          if (typeof AS.renderParams === 'function') AS.renderParams();
+          if (typeof AS.renderSidebar === 'function') AS.renderSidebar();
+          deferredInstalled = true;
+          resolve();
+        } catch (error) { reject(error); }
+      };
+      script.onerror = () => reject(new Error('deferred startup bundle failed to load'));
+      document.head.appendChild(script);
+    });
+    window.AilaDeferredReady = deferredLoading;
+    deferredLoading.catch(error => console.error('Aila Studio deferred features failed:', error));
+    return deferredLoading;
+  }
+  // Calls made during the tiny async-load window run as soon as their module is ready.
+  function deferredStub(name) {
+    return function () {
+      const args = arguments;
+      const impl = AS[name];
+      if (typeof impl === 'function' && !impl.__ailaDeferredStub) return impl.apply(AS, args);
+      return window.AilaDeferredReady
+        .then(() => {
+          const ready = AS[name];
+          if (typeof ready !== 'function' || ready.__ailaDeferredStub) throw new Error('Aila Studio ' + name + ' failed to load');
+          return ready.apply(AS, args);
+        })
+        .catch(error => {
+          console.error('Aila Studio deferred action failed:', error);
+          if (AS.toast) AS.toast('设置模块尚未就绪，请稍后重试。', 'warn', 4000);
+        });
+    };
+  }
+  const openSettingsStub = deferredStub('openSettings');
+  openSettingsStub.__ailaDeferredStub = true;
+  const toggleDownloadsStub = deferredStub('toggleDownloads');
+  toggleDownloadsStub.__ailaDeferredStub = true;
+  if (typeof AS.openSettings !== 'function') AS.openSettings = openSettingsStub;
+  if (typeof AS.toggleDownloads !== 'function') AS.toggleDownloads = toggleDownloadsStub;
+  AS.discover = AS.discover || { searched: false };
 
   /* ---------- boot ---------- */
   async function boot() {
     const splash = window.AilaSplash;
+    const startup = window.AilaStartup = { interactiveAt: null, hydratedAt: null };
     try {
-    if (splash) splash.say('正在准备本地工作台…');
+    if (splash) splash.say('正在初始化界面…');
+    // Start fetching secondary modules now. Only a persisted non-chat view waits for them.
+    const deferred = loadDeferredFeatures();
+    if (state.view !== 'chat') await deferred;
     AS.engine = { ready: false, state: 'unknown', status: null, config: {}, models: [], instances: [], modelsStale: false, modelId: '', draftName: '', error: '', managed: false };
     AS.applyPrefs(); document.body.classList.toggle('sidebar-hidden', !!state.ui.sidebarHidden);
     $('#sidebarToggle').innerHTML = icon('sidebar'); $('#topUpdateBtn .pill-ico').innerHTML = icon('refresh'); $('#discoverBtn').innerHTML = icon('search'); $('#downloadsBtn').insertAdjacentHTML('afterbegin', icon('download')); $('#modelPicker .picker-chev').innerHTML = icon('chevrondown');
@@ -301,37 +378,71 @@
     $('#sidebarToggle').onclick = AS.toggleSidebar; $('#discoverBtn').onclick = () => { if (state.view === 'discover') AS.showView('chat'); else { AS.discover.searched = false; AS.showView('discover'); } };
     $('#downloadsBtn').onclick = e => { e.stopPropagation(); AS.openSettings.update = AS.openSettings.update; AS.toggleDownloads(); }; $('#topUpdateBtn').onclick = () => AS.openSettings('general'); $('#modelPicker').onclick = AS.openModelMenu;
     AS.bindChatGlobal(); AS.renderSidebar(); AS.showView(state.view);
-    try { const v = await AS.api('/api/version'); AS.version = v.version || AS.version; $('#versionLabel').textContent = AS.version; document.title = 'Aila Studio ' + AS.version; } catch (_) {}
-    try { AS.engine.config = await AS.api('/api/engine/config'); } catch (_) {}
-    try { AS.server = await AS.api('/api/server/status'); } catch (_) {}
-    try { const u = await AS.api('/api/update/config'); AS.settings.update = u; AS.settings.runtime = u; } catch (_) {}
-    if (splash) splash.say('正在读取本地引擎状态…');
-    if (typeof AS.refreshUpdatePill === 'function') AS.refreshUpdatePill(); await AS.refreshEngine(true);
-    if (splash) splash.say('正在载入工作记录…');
-    await AS.refreshLogs(); await AS.refreshSystem();
-    if (splash) splash.say('准备就绪');
-    if (AS.engine.managed) { const mcfg = AS.lib.models.find(m => m.configured); AS.engine.modelId = AS.engine.modelId || AS.engine.config.model_id || (mcfg && mcfg.name) || ''; AS.engine.draftName = AS.engine.config.dflash_model_dir ? String(AS.engine.config.dflash_model_dir).replace(/[\\/]+$/, '').split(/[\\/]/).pop() : ''; }
-    // One self-scheduling poller: faster only while an instance or command is active.
-  let enginePollTimer = null;
-  const scheduleEnginePoll = function () {
-    clearTimeout(enginePollTimer);
-    const active = !!(AS.engine && ((AS.engine.instances || []).some(function (i) { return i && ['loading','stopping'].includes(i.state); })));
-    enginePollTimer = setTimeout(async function () {
-      if (!document.hidden) { try { await AS.refreshEngine(false); } catch (_) {} }
+    if (splash) splash.say('正在同步服务与模型…');
+    // Hydration and secondary modules run in parallel, but the launch screen stays
+    // until both the visible data and every initially available feature are ready.
+    const hydration = (async function () {
+      const [version, config, server, update] = await Promise.all([
+        AS.api('/api/version').catch(() => null), AS.api('/api/engine/config').catch(() => null),
+        AS.api('/api/server/status').catch(() => null), AS.api('/api/update/config').catch(() => null)
+      ]);
+      if (version && version.version) { AS.version = version.version; $('#versionLabel').textContent = AS.version; document.title = 'Aila Studio ' + AS.version; }
+      if (config) AS.engine.config = config;
+      if (server) AS.server = server;
+      if (update) { AS.settings.update = update; AS.settings.runtime = update; }
+      if (typeof AS.refreshUpdatePill === 'function') AS.refreshUpdatePill();
+      const jobs = [
+        async () => { await AS.refreshEngine(true); },
+        async () => { await AS.refreshLogs(); },
+        async () => { await AS.refreshSystem(); }
+      ];
+      await Promise.all(jobs.map(job => Promise.resolve().then(job).catch(error => console.error('Aila Studio background refresh failed:', error))));
+      if (AS.engine.managed) { const mcfg = AS.lib.models.find(m => m.configured); AS.engine.modelId = AS.engine.modelId || AS.engine.config.model_id || (mcfg && mcfg.name) || ''; AS.engine.draftName = AS.engine.config.dflash_model_dir ? String(AS.engine.config.dflash_model_dir).replace(/[\\/]+$/, '').split(/[\\/]/).pop() : ''; }
+      // One self-scheduling poller: faster only while an instance or command is active.
+      let enginePollTimer = null;
+      const scheduleEnginePoll = function () {
+        clearTimeout(enginePollTimer);
+        const active = !!(AS.engine && ((AS.engine.instances || []).some(function (i) { return i && ['loading','stopping'].includes(i.state); })));
+        enginePollTimer = setTimeout(async function () {
+          if (!document.hidden) { try { await AS.refreshEngine(false); } catch (_) {} }
+          scheduleEnginePoll();
+        }, active ? 900 : 2800);
+      };
       scheduleEnginePoll();
-    }, active ? 900 : 2800);
-  };
-  scheduleEnginePoll();
-    setInterval(() => { if (!document.hidden && state.view === 'server') AS.refreshLogs(); }, 3200);
-    setInterval(() => { if (!document.hidden) AS.refreshSystem(); }, 7000);
-    window.addEventListener('focus', () => AS.refreshEngine(false));
-    if (state.prefs.startupDownloads) { /* explicit opt-in only; default is off */ AS.toggleDownloads(); }
+      setInterval(() => { if (!document.hidden && state.view === 'server') AS.refreshLogs(); }, 3200);
+      setInterval(() => { if (!document.hidden) AS.refreshSystem(); }, 7000);
+      window.addEventListener('focus', () => AS.refreshEngine(false));
+      if (state.prefs.startupDownloads) { /* explicit opt-in only; default is off */ AS.toggleDownloads(); }
+      startup.hydratedAt = Math.round(performance.now() * 10) / 10;
+      try { performance.mark('aila:hydrated'); } catch (_) {}
+    })();
+    await Promise.all([hydration, deferred]);
+    if (splash) splash.say('正在准备界面…');
+    // Commit the complete, hydrated view before starting the fade. The timer is a
+    // fallback for occluded WebView frames; both paths wait for real readiness above.
+    await new Promise(resolve => {
+      let released = false;
+      const commit = () => { if (released) return; released = true; resolve(); };
+      try { requestAnimationFrame(() => requestAnimationFrame(commit)); } catch (_) {}
+      setTimeout(commit, 180);
+    });
+    startup.paintedAt = Math.round(performance.now() * 10) / 10;
+    if (splash) splash.dismiss();
+    // Keep the native animation in front through the overlay's 180ms fade. This is
+    // one-way handoff from the single native animation to a finished application.
+    await new Promise(resolve => setTimeout(resolve, 220));
+    startup.interactiveAt = Math.round(performance.now() * 10) / 10;
+    try { performance.mark('aila:interactive'); } catch (_) {}
+    notifyNativeInteractive();
     // Initial paint stays quiet; newChat/openConversation explicitly focus the composer.
     } catch (error) {
       console.error('Aila Studio boot failed:', error);
       if (splash) splash.say('载入未完成，请查看诊断信息');
-    } finally {
-      if (splash) splash.dismiss();
+      // Convert rejected boot work into the existing actionable retry screen; the
+      // global handlers only cover script errors and unhandled rejections.
+      if (window.AilaBootGuard && !window.AilaBootGuard.failed()) window.AilaBootGuard.fail('boot: ' + ((error && error.message) || error));
+      // Do not leave the native animation covering the actionable web error screen.
+      notifyNativeFailure();
     }
   }
   document.addEventListener('keydown', e => {

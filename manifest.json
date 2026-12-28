@@ -1,6 +1,6 @@
 {
   "name": "Aila Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "product_line": "local-ai-workbench",
   "engine_project": "Aila",
   "engine_runtime_version_reference": "0.4.2 (separate project; not bundled)",

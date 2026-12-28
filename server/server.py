@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -44,7 +45,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 NAME = "Aila Studio"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DEFAULT_PORT = 8134
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_ENGINE_URL = "http://127.0.0.1:8123"
@@ -84,8 +85,11 @@ SETTING_SPECS = {
     "dflash2_gpu_codebooks": {"type": "boolean", "default": False, "runtime_effect": "next_engine_start"},
     "kv_cache_gpu": {"type": "boolean", "default": True, "runtime_effect": "next_engine_start"},
     "separate_reasoning_content": {"type": "boolean", "default": True, "runtime_effect": "next_chat_request"},
+    "jit_auto_unload": {"type": "boolean", "default": True, "runtime_effect": "next_jit_request"},
+    "jit_idle_ttl_seconds": {"type": "integer", "min": 60, "max": 86400, "default": 3600, "runtime_effect": "next_jit_request"},
 }
 DEFAULT_SETTINGS = {k: v["default"] for k, v in SETTING_SPECS.items()}
+JIT_SWEEP_INTERVAL = 0.5
 
 
 def now():
@@ -672,6 +676,10 @@ class AppState:
         # state is persisted here and consumed again on the next launch.
         self.runtime = runtime_manager.RuntimeManager(DATA_DIR, self)
         self.system_cache = {}
+        self._jit_watch_stop = threading.Event()
+        self._jit_watch_thread = None
+        if self.managed:
+            self._ensure_jit_watchdog()
         self.log("Aila Studio control plane listening on http://%s:%s" % (self.host, self.port))
         self.log("OpenAI-compatible bridge available at /v1/chat/completions")
 
@@ -869,9 +877,13 @@ class AppState:
         with self.engine_lock:
             if self.managed:
                 rep = self._representative_engine_locked()
+                for rec in self.engine_instances.values():
+                    self._jit_publish_locked(rec)
                 payload = dict(rep.get("status") or {}) if rep is not None else dict(self.engine_status)
                 payload["instances"] = [dict(rec.get("status") or {}) for rec in self.engine_instances.values()]
                 payload["revision"] = int(getattr(self, "_engine_revision", 0))
+                enabled, ttl = self._jit_policy()
+                payload["jit"] = {"auto_unload": enabled, "idle_ttl_seconds": int(ttl) if enabled else None}
             else:
                 payload = dict(self.engine_status)
         if not self.managed:
@@ -925,11 +937,14 @@ class AppState:
             "instance_id": str(instance_id), "model_id": str(model_id), "model_dir": str(model_dir), "port": int(port), "url": url,
             "proc": None, "pid": None, "log_path": log_path, "process_log": process_log,
             "monitor_proc": None, "monitor_thread": None,
+            "jit_origin": False, "active_requests": 0, "last_activity": None,
+            "last_request_at": None, "last_response_at": None,
             "status": {
                 "status": "offline", "state": "offline", "ready": False, "managed": True,
                 "reason": "not_started", "pid": None, "instance_id": str(instance_id), "model_id": str(model_id), "model_dir": str(model_dir),
                 "model": str(model_dir), "host": self.engine_host, "port": int(port), "url": url,
                 "models_url": url + "/v1/models", "log_file": str(log_path),
+                "load_origin": "manual", "active_requests": 0, "idle_ttl_seconds": None,
             },
         }
 
@@ -973,7 +988,117 @@ class AppState:
             raise ApiError(409, "engine_port_in_use", "engine port already has a listener; refusing to kill an external engine")
         raise ApiError(409, "engine_ports_exhausted", "no free managed engine port is available near " + str(self.engine_port))
 
-    def start_managed_engine(self, model_id=None, load_override=None, reuse_existing=False):
+    def _jit_now(self):
+        return time.monotonic()
+
+    def _jit_policy(self):
+        """Read the persisted idle policy on every check so settings changes apply live."""
+        try:
+            raw = self.store.get_settings() or {}
+        except Exception:
+            raw = {}
+        enabled = raw.get("jit_auto_unload", True)
+        ttl = raw.get("jit_idle_ttl_seconds", 3600)
+        if not isinstance(enabled, bool):
+            enabled = True
+        if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not math.isfinite(ttl) or ttl <= 0:
+            ttl = 3600
+        return enabled, max(1.0, float(ttl))
+
+    def _jit_publish_locked(self, rec):
+        if not rec.get("jit_origin"):
+            return
+        enabled, ttl = self._jit_policy()
+        active = max(0, int(rec.get("active_requests") or 0))
+        rec["active_requests"] = active
+        rec.setdefault("status", {}).update(load_origin="jit", active_requests=active, idle_ttl_seconds=int(ttl) if enabled else None)
+
+    def _grant_chat_activity_locked(self, rec, now=None):
+        now = self._jit_now() if now is None else float(now)
+        ticket = {"url": rec["url"], "instance_id": rec.get("instance_id"), "generation": rec.get("generation"), "jit": bool(rec.get("jit_origin")), "released": False}
+        if ticket["jit"]:
+            rec["active_requests"] = max(0, int(rec.get("active_requests") or 0)) + 1
+            rec["last_activity"] = now
+            rec["last_request_at"] = time.time()
+            self._jit_publish_locked(rec)
+        return ticket
+
+    def release_chat_activity(self, ticket):
+        """End one inference lease; idle time starts after the final active request ends."""
+        if not isinstance(ticket, dict):
+            return False
+        with self.engine_lock:
+            if ticket.get("released"):
+                return False
+            ticket["released"] = True
+            if not ticket.get("jit") or not ticket.get("instance_id"):
+                return False
+            rec = self.engine_instances.get(ticket["instance_id"])
+            if rec is None or rec.get("generation") != ticket.get("generation"):
+                return False
+            rec["active_requests"] = max(0, int(rec.get("active_requests") or 0) - 1)
+            rec["last_activity"] = self._jit_now()
+            rec["last_response_at"] = time.time()
+            self._jit_publish_locked(rec)
+            return True
+
+    def evict_idle_jit_models(self, now=None):
+        """Stop only ready, idle, automatically admitted instances whose idle TTL expired."""
+        actions = []
+        with self.engine_lock:
+            if not getattr(self, "managed", False):
+                return actions
+            now = self._jit_now() if now is None else float(now)
+            enabled, ttl = self._jit_policy()
+            if not enabled:
+                return actions
+            for rec in list(self.engine_instances.values()):
+                state = str((rec.get("status") or {}).get("state") or "").lower()
+                if not rec.get("jit_origin") or state != "ready" or rec.get("status", {}).get("ready") is not True:
+                    continue
+                if int(rec.get("active_requests") or 0) > 0:
+                    continue
+                if rec.get("last_activity") is None:
+                    rec["last_activity"] = now
+                    self._jit_publish_locked(rec)
+                    continue
+                if now - float(rec["last_activity"]) < ttl:
+                    continue
+                rec["idle_evicted_at"] = time.time()
+                self.log("JIT idle TTL expired: %s [%s]" % (rec.get("model_id"), rec.get("instance_id")))
+                try:
+                    # RLock keeps the eligibility check and publication of stopping atomic
+                    # against a new request acquiring the same instance.
+                    result = self.request_stop_managed_engine(rec.get("model_id"), stop_kind="idle_ttl", instance_id=rec.get("instance_id"))
+                    actions.append(result)
+                except Exception as exc:
+                    rec.pop("idle_evicted_at", None)
+                    stderr_log("jit_idle_evict_failed instance=%s: %r" % (rec.get("instance_id"), exc))
+        return actions
+
+    def _ensure_jit_watchdog(self):
+        if not getattr(self, "managed", False):
+            return
+        with self.engine_lock:
+            stop = getattr(self, "_jit_watch_stop", None)
+            if stop is None or stop.is_set():
+                return
+            thread = getattr(self, "_jit_watch_thread", None)
+            if thread is not None and thread.is_alive():
+                return
+            thread = threading.Thread(target=self._jit_watch_loop, args=(stop,), daemon=True, name="aili-jit-idle-watchdog")
+            self._jit_watch_thread = thread
+            thread.start()
+
+    def _jit_watch_loop(self, stop):
+        while not stop.wait(JIT_SWEEP_INTERVAL):
+            try:
+                self.evict_idle_jit_models()
+            except Exception as exc:
+                stderr_log("jit_idle_watchdog_error: " + repr(exc))
+
+
+    def start_managed_engine(self, model_id=None, load_override=None, reuse_existing=False, jit=False):
         if not self.runtime.config.get("native_protocol", True):
             raise ApiError(409, "native_protocol_disabled", "Aila native engine protocol is disabled in Runtime Settings")
         requested, model_dir = self._managed_model_spec(model_id)
@@ -1008,6 +1133,8 @@ class AppState:
             first_for_model = not any(rec.get("model_id") == requested for rec in self.engine_instances.values())
             primary_log = bool(first_for_model and requested == self.engine_model_id and self.model_dir is not None and Path(model_dir).resolve() == Path(self.model_dir).resolve())
             rec = self._engine_record(requested, model_dir, port, instance_id, primary=primary_log)
+            rec["jit_origin"] = bool(jit)
+            rec["last_activity"] = self._jit_now() if jit else None
             rec["log_path"].parent.mkdir(parents=True, exist_ok=True)
             args = [
                 str(self.engine_exe),
@@ -1086,7 +1213,9 @@ class AppState:
             rec["generation"] = generation
             rec["known_pids"] = process_tree_pids(proc.pid)
             rec["progress_sample"] = {"key": progress_key, "expected_peak_bytes": expected_peak, "observed_peak_bytes": 0}
-            rec["status"].update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, generation=generation, stop_kind=None, log_file=str(rec["log_path"]), args=args, model=str(model_dir), instance_id=instance_id, model_id=requested, model_dir=str(model_dir), port=port, url=rec["url"], models_url=rec["url"] + "/v1/models", health=None, health_code=None, progress=engine_lifecycle.make_progress("unknown", stageKey="starting"), load_config_source=profile_source, load_profile=copy.deepcopy(prefs))
+            rec["status"].update(status="loading", state="loading", ready=False, managed=True, reason="started", pid=proc.pid, generation=generation, stop_kind=None, log_file=str(rec["log_path"]), args=args, model=str(model_dir), instance_id=instance_id, model_id=requested, model_dir=str(model_dir), port=port, url=rec["url"], models_url=rec["url"] + "/v1/models", health=None, health_code=None, progress=engine_lifecycle.make_progress("unknown", stageKey="starting"), load_config_source=profile_source, load_profile=copy.deepcopy(prefs), load_origin="jit" if jit else "manual", active_requests=0, idle_ttl_seconds=None)
+            if jit:
+                self._jit_publish_locked(rec)
             self.engine_instances[instance_id] = rec
             self._engine_revision += 1
             self._sync_engine_aliases()
@@ -1193,6 +1322,11 @@ class AppState:
                     if current is rec and current.get("proc") is proc and current.get("pid") == pid and (current.get("status") or {}).get("state") != "stopping":
                         tracker = current.get("progress_sample") or {}
                         current["status"].update(status="ready", state="ready", ready=True, managed=True, reason=reason, pid=pid, health=payload, health_code=code, progress=self._complete_engine_progress(current, code, payload), observed_peak_bytes=tracker.get("observed_peak_bytes", 0), expected_peak_bytes=tracker.get("expected_peak_bytes"), error_detail=None)
+                        if current.get("jit_origin") and int(current.get("active_requests") or 0) <= 0:
+                            # A cancelled admission does not make a still-loading model idle:
+                            # its idle window begins only when it actually reaches ready.
+                            current["last_activity"] = self._jit_now()
+                        self._jit_publish_locked(current)
                         self._engine_revision += 1
                         self._sync_engine_aliases()
                 stderr_log("managed_engine_ready model=" + rec["model_id"] + " instance=" + target_id + " pid=" + str(pid) + " port=" + str(port))
@@ -1432,76 +1566,96 @@ class AppState:
             records = list(self.engine_instances.values())
         return [self.stop_managed_engine(rec["model_id"], instance_id=rec["instance_id"]) for rec in records]
 
-    def ensure_model_for_chat(self, model_id=None, cancel_event=None, instance_id=None):
-        """On-demand admission for external callers such as DSH.
-
-        A request waiting here is not forwarded until its exact model is ready.
-        Concurrent cold requests share the same owned process and poller.
-        """
+    def acquire_model_for_chat(self, model_id=None, cancel_event=None, instance_id=None):
+        """Admit a managed inference request and hold one activity lease for its duration."""
         if not self.managed:
-            return self.engine_url
+            return {"url": self.engine_url, "instance_id": None, "generation": None, "jit": False, "released": False}
         if cancel_event is not None and cancel_event.is_set():
             raise ApiError(499, "cancelled", "request cancelled")
         requested = str(model_id or "").strip()
         target_id = None
-        with self.engine_lock:
-            if instance_id is not None:
-                rec = self.engine_instances.get(str(instance_id))
+        lease = None
+        try:
+            with self.engine_lock:
+                if instance_id is not None:
+                    rec = self.engine_instances.get(str(instance_id))
+                    if rec is None:
+                        raise ApiError(409, "model_instance_not_loaded", "the selected model instance is no longer loaded: " + str(instance_id))
+                    if requested and rec.get("model_id") != requested:
+                        raise ApiError(409, "model_instance_mismatch", "the selected model instance does not serve the requested model")
+                    requested = rec["model_id"]
+                    state = str((rec.get("status") or {}).get("state") or "").lower()
+                    if state == "ready":
+                        return self._grant_chat_activity_locked(rec)
+                    if state not in ("loading", "starting"):
+                        raise ApiError(409, "model_instance_unavailable", "the selected model instance is not ready: " + str(instance_id))
+                    target_id = rec["instance_id"]
+                else:
+                    if not requested:
+                        for rec in self.engine_instances.values():
+                            if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready":
+                                return self._grant_chat_activity_locked(rec)
+                        requested = self.engine_model_id
+                    matches = [rec for rec in self.engine_instances.values() if rec.get("model_id") == requested]
+                    ready = next((rec for rec in matches if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready"), None)
+                    if ready is not None:
+                        return self._grant_chat_activity_locked(ready)
+                    loading = next((rec for rec in matches if str((rec.get("status") or {}).get("state") or "").lower() in ("loading", "starting")), None)
+                    if loading is not None:
+                        target_id = loading["instance_id"]
+            if target_id is None:
+                self.log("On-demand model request: %s" % requested)
+                started = self.start_managed_engine(requested, reuse_existing=True, jit=True)
+                target_id = started.get("instance_id")
+            with self.engine_lock:
+                rec = self.engine_instances.get(target_id)
                 if rec is None:
-                    raise ApiError(409, "model_instance_not_loaded", "the selected model instance is no longer loaded: " + str(instance_id))
-                if requested and rec.get("model_id") != requested:
-                    raise ApiError(409, "model_instance_mismatch", "the selected model instance does not serve the requested model")
-                requested = rec["model_id"]
-                state = str((rec.get("status") or {}).get("state") or "").lower()
-                if state == "ready":
-                    return rec["url"]
-                if state not in ("loading", "starting"):
-                    raise ApiError(409, "model_instance_unavailable", "the selected model instance is not ready: " + str(instance_id))
-                target_id = rec["instance_id"]
+                    raise ApiError(409, "model_instance_not_loaded", "the admitted model instance is no longer loaded: " + str(target_id))
+                if str((rec.get("status") or {}).get("state") or "").lower() == "stopping":
+                    raise ApiError(409, "engine_stopping", "the admitted model instance is stopping: " + str(target_id))
+                lease = self._grant_chat_activity_locked(rec)
+            self.ensure_engine_monitor(instance_id=target_id)
+            if cancel_event is None:
+                self.wait_for_engine_ready(model_id=requested, instance_id=target_id)
             else:
-                if not requested:
-                    for rec in self.engine_instances.values():
-                        if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready":
-                            return rec["url"]
-                    requested = self.engine_model_id
-                matches = [rec for rec in self.engine_instances.values() if rec.get("model_id") == requested]
-                ready = next((rec for rec in matches if rec.get("status", {}).get("ready") is True and rec.get("status", {}).get("state") == "ready"), None)
-                if ready is not None:
-                    return ready["url"]
-                loading = next((rec for rec in matches if str((rec.get("status") or {}).get("state") or "").lower() in ("loading", "starting")), None)
-                if loading is not None:
-                    target_id = loading["instance_id"]
-        if target_id is None:
-            self.log("On-demand model request: %s" % requested)
-            started = self.start_managed_engine(requested, reuse_existing=True)
-            target_id = started.get("instance_id")
-        self.ensure_engine_monitor(instance_id=target_id)
-        if cancel_event is None:
-            self.wait_for_engine_ready(model_id=requested, instance_id=target_id)
-        else:
-            # Waiting for a cold model is caller-cancellable. The owned loading
-            # process stays supervised, but this request must not be forwarded
-            # to the engine after its client has cancelled it.
-            ready_timeout = min(float(self.engine_ready_timeout), MAX_ENGINE_READY_TIMEOUT)
-            deadline = time.monotonic() + ready_timeout
-            while True:
-                if cancel_event.is_set():
-                    raise ApiError(499, "cancelled", "request cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ApiError(504, "engine_ready_timeout", "managed engine did not become ready within " + str(ready_timeout) + " seconds")
-                try:
-                    self.wait_for_engine_ready(timeout=min(0.2, remaining), model_id=requested, instance_id=target_id)
-                    break
-                except ApiError as exc:
-                    if exc.code != "engine_ready_timeout":
-                        raise
-        with self.engine_lock:
-            rec = self.engine_instances.get(target_id)
-            if rec is None or rec.get("status", {}).get("state") != "ready":
-                raise ApiError(503, "engine_not_ready", "on-demand model did not become ready: " + target_id)
-            return rec["url"]
+                # Waiting for a cold model is caller-cancellable. The owned loading
+                # process stays supervised, but this request must not be forwarded
+                # to the engine after its client has cancelled it.
+                ready_timeout = min(float(self.engine_ready_timeout), MAX_ENGINE_READY_TIMEOUT)
+                deadline = self._jit_now() + ready_timeout
+                while True:
+                    if cancel_event.is_set():
+                        raise ApiError(499, "cancelled", "request cancelled")
+                    remaining = deadline - self._jit_now()
+                    if remaining <= 0:
+                        raise ApiError(504, "engine_ready_timeout", "managed engine did not become ready within " + str(ready_timeout) + " seconds")
+                    try:
+                        self.wait_for_engine_ready(timeout=min(0.2, remaining), model_id=requested, instance_id=target_id)
+                        break
+                    except ApiError as exc:
+                        if exc.code != "engine_ready_timeout":
+                            raise
+            with self.engine_lock:
+                rec = self.engine_instances.get(target_id)
+                if rec is None or rec.get("status", {}).get("state") != "ready":
+                    raise ApiError(503, "engine_not_ready", "on-demand model did not become ready: " + target_id)
+            return lease
+        except BaseException:
+            if lease is not None:
+                self.release_chat_activity(lease)
+            raise
 
+    def ensure_model_for_chat(self, model_id=None, cancel_event=None, instance_id=None):
+        """Compatibility admission helper returning the exact instance URL.
+
+        Actual inference callers use acquire_model_for_chat() and retain its lease
+        through the final response chunk so idle eviction cannot interrupt work.
+        """
+        lease = self.acquire_model_for_chat(model_id, cancel_event=cancel_event, instance_id=instance_id)
+        try:
+            return lease["url"]
+        finally:
+            self.release_chat_activity(lease)
     def engine_target_for_model(self, model_id=None, instance_id=None):
         if not self.managed:
             return self.engine_url
@@ -1529,6 +1683,9 @@ class AppState:
         raise ApiError(503, "engine_not_ready", "no managed model is ready")
 
     def shutdown(self):
+        stop = getattr(self, "_jit_watch_stop", None)
+        if stop is not None:
+            stop.set()
         try:
             self.downloads.shutdown()
         except Exception:
@@ -1773,11 +1930,19 @@ class Handler(BaseHTTPRequestHandler):
     def _send_static(self):
         target = resolve_web_file(self.path)
         data = target.read_bytes()
+        # Only trust an explicitly content-addressed URL: updated assets get a new
+        # query on the next boot, while returning warm launches skip re-downloading.
+        cache_control = "no-store"
+        versions = parse_qs(urlparse(self.path).query).get("v", [])
+        if len(versions) == 1:
+            digest = hashlib.sha256(data).hexdigest()
+            if versions[0] in (digest[:12], digest):
+                cache_control = "public, max-age=31536000, immutable"
         self.send_response(200)
         self._cors()
         self.send_header("Content-Type", MIME_TYPES.get(target.suffix.lower(), "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
@@ -2253,6 +2418,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(user_content, str):
                 user_content = json.dumps(user_content, ensure_ascii=False)
         event = self.app.cancels.register(request_id)
+        chat_lease = None
         try:
             if session_id:
                 self.app.cancels.bind_session(session_id, request_id, event)
@@ -2275,7 +2441,7 @@ class Handler(BaseHTTPRequestHandler):
             # External requests are admission triggers. Unmanaged bridges keep their
             # read-only behavior; managed instances load before any upstream I/O.
             if self.app.managed and not payload["stream"]:
-                self.app.ensure_model_for_chat(effective_model, cancel_event=event, instance_id=instance_id)
+                chat_lease = self.app.acquire_model_for_chat(effective_model, cancel_event=event, instance_id=instance_id)
             self.app.log("Chat request started (" + str(payload["model"]) + ", stream=" + str(payload["stream"]).lower() + ")")
             if payload["stream"]:
                 if self.app.managed:
@@ -2294,6 +2460,8 @@ class Handler(BaseHTTPRequestHandler):
                 result["cancelled"] = True
             return self._send_json(200, result)
         finally:
+            if chat_lease is not None:
+                self.app.release_chat_activity(chat_lease)
             if session_id:
                 self.app.cancels.forget_session(session_id, request_id)
             self.app.cancels.unregister(request_id, event)
@@ -2389,13 +2557,25 @@ class Handler(BaseHTTPRequestHandler):
         choice is produced before the upstream is actually ready.
         """
         done = threading.Event()
+        handoff = threading.Lock()
         outcome = {}
         def admit():
+            lease = None
             try:
-                outcome["target"] = self.app.ensure_model_for_chat(model_id, cancel_event=event, instance_id=instance_id)
-            except Exception as exc:
+                lease = self.app.acquire_model_for_chat(model_id, cancel_event=event, instance_id=instance_id)
+                with handoff:
+                    # Cancel detection and lease parking must be atomic against the
+                    # generator's cancellation branch, otherwise a cancel in this
+                    # window leaves an unreleased lease and blocks idle TTL forever.
+                    if not event.is_set() and not outcome.get("cancelled"):
+                        outcome["target"] = lease["url"]
+                        outcome["lease"] = lease
+                        lease = None
+            except BaseException as exc:
                 outcome["error"] = exc
             finally:
+                if lease is not None:
+                    self.app.release_chat_activity(lease)
                 done.set()
         threading.Thread(target=admit, daemon=True, name="aila-chat-model-admission").start()
         next_heartbeat = time.monotonic() + 5.0
@@ -2409,6 +2589,11 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             done.wait(min(0.2, remaining))
         if event.is_set():
+            with handoff:
+                outcome["cancelled"] = True
+                parked = outcome.pop("lease", None)
+            if parked is not None:
+                self.app.release_chat_activity(parked)
             # Match stream_upstream's cancellation contract: a proper terminal
             # chunk plus [DONE], so OpenAI-compatible clients do not classify a
             # deliberate cancel as an abnormal provider EOF.
@@ -2417,7 +2602,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if "error" in outcome:
             raise outcome["error"]
-        yield from self.stream_upstream(payload, request_id, event, session_id)
+        lease = outcome.get("lease")
+        try:
+            yield from self.stream_upstream(payload, request_id, event, session_id)
+        finally:
+            if lease is not None:
+                self.app.release_chat_activity(lease)
 
     def stream_upstream(self, payload, request_id, event, session_id):
         parts = []

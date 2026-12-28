@@ -127,6 +127,73 @@ class GitUpdaterLegacyTests(unittest.TestCase):
             self.assertEqual((source / "VERSION").read_text(encoding="utf-8").strip(), "1.0.1")
             self.assertEqual(git(source, "remote", "get-url", "origin"), str(second), "pull must follow and synchronize the configured remote")
 
+    def test_related_diverged_branch_keeps_local_commits_and_refuses_fast_forward(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            origin = temp / "origin"
+            source = temp / "source"
+            origin.mkdir()
+            git(origin, "init", "-b", "main")
+            git(origin, "config", "user.name", "Updater Test")
+            git(origin, "config", "user.email", "updater@example.test")
+            (origin / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            git(origin, "add", "VERSION")
+            git(origin, "commit", "-m", "common root")
+            updater = studio_ext.GitUpdater(temp / "data", "1.0.0")
+            updater.configure({"repo_url": str(origin), "branch": "main", "source_dir": str(source)})
+            updater.pull()
+            git(source, "config", "user.name", "Updater Test")
+            git(source, "config", "user.email", "updater@example.test")
+            (source / "local.txt").write_text("local commit must survive\n", encoding="utf-8")
+            git(source, "add", "local.txt")
+            git(source, "commit", "-m", "local work")
+            local_head = git(source, "rev-parse", "HEAD")
+            (origin / "remote.txt").write_text("remote work\n", encoding="utf-8")
+            git(origin, "add", "remote.txt")
+            git(origin, "commit", "-m", "remote work")
+            with self.assertRaisesRegex(RuntimeError, "无法快进更新"):
+                updater.pull()
+            self.assertEqual(git(source, "rev-parse", "HEAD"), local_head)
+            self.assertEqual((source / "local.txt").read_text(encoding="utf-8").strip(), "local commit must survive")
+            self.assertFalse((source / "remote.txt").exists())
+            self.assertEqual(list(temp.glob("source.backup-*")), [])
+            self.assertEqual(list(temp.glob("source.failed-*")), [])
+
+    def test_configured_branch_mismatch_is_actionable_and_never_rewrites_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            origin = temp / "origin"
+            source = temp / "source"
+            origin.mkdir()
+            git(origin, "init", "-b", "main")
+            git(origin, "config", "user.name", "Updater Test")
+            git(origin, "config", "user.email", "updater@example.test")
+            (origin / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            git(origin, "add", "VERSION")
+            git(origin, "commit", "-m", "main")
+            git(origin, "checkout", "-b", "release")
+            (origin / "VERSION").write_text("1.0.1\n", encoding="utf-8")
+            git(origin, "add", "VERSION")
+            git(origin, "commit", "-m", "release")
+            git(origin, "checkout", "main")
+            updater = studio_ext.GitUpdater(temp / "data", "1.0.0")
+            updater.configure({"repo_url": str(origin), "branch": "main", "source_dir": str(source)})
+            updater.pull()
+            main_head = git(source, "rev-parse", "HEAD")
+            updater.configure({"repo_url": str(origin), "branch": "release", "source_dir": str(source)})
+            checked = updater.check()
+            self.assertFalse(checked["ok"])
+            self.assertTrue(checked["branch_mismatch"])
+            self.assertFalse(checked["update_available"])
+            self.assertIn("不一致", checked["error"])
+            self.assertIn("source_dir", checked["error"])
+            with self.assertRaisesRegex(RuntimeError, "不会被修改"):
+                updater.pull()
+            self.assertEqual(git(source, "rev-parse", "HEAD"), main_head)
+            self.assertEqual((source / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+            self.assertEqual(git(source, "status", "--porcelain"), "")
+            self.assertEqual(list(temp.glob("source.backup-*")), [])
+
     def test_dirty_checkout_is_never_replaced_even_when_histories_differ(self):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)

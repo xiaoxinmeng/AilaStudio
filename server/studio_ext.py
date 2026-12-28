@@ -83,7 +83,14 @@ class GitUpdater:
                 if code == 0:
                     code2, _, _ = _git(['merge-base', '--is-ancestor', remote, local], src, 15)
                     if code2 == 0: ahead = False
-            return {'ok': True, 'update_available': ahead, 'current': local, 'latest': remote, 'branch': branch, 'repo_url': url, 'has_checkout': bool(local), 'checkout_missing': bool(src and not local), 'installed_version': self.version, 'checked_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'summary': ('发现新提交，可拉取更新' if ahead else '当前已是最新版本') if local else ('远端仓库可访问；首次拉取将克隆源码' if remote else '')}
+            code_b, local_branch, _ = _git(['rev-parse', '--abbrev-ref', 'HEAD'], src, 10) if local else (1, '', '')
+            mismatch = bool(local and code_b == 0 and local_branch.strip() != branch)
+            checked_at = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+            if mismatch:
+                hint = '本地副本分支为 ' + local_branch.strip() + '，与配置分支 ' + branch + ' 不一致；请调整更新分支配置，或为另一个分支指定独立的 source_dir'
+                return {'ok': False, 'error': hint, 'branch_mismatch': True, 'update_available': False, 'current': local, 'latest': remote, 'branch': branch, 'repo_url': url, 'has_checkout': True, 'checkout_missing': False, 'installed_version': self.version, 'checked_at': checked_at, 'summary': hint}
+            summary = ('发现新提交，可拉取更新' if ahead else '当前已是最新版本') if local else ('远端仓库可访问；首次拉取将克隆源码' if remote else '')
+            return {'ok': True, 'branch_mismatch': False, 'update_available': ahead, 'current': local, 'latest': remote, 'branch': branch, 'repo_url': url, 'has_checkout': bool(local), 'checkout_missing': bool(src and not local), 'installed_version': self.version, 'checked_at': checked_at, 'summary': summary}
 
     def pull(self, force=False):
         with self.lock:
@@ -102,7 +109,7 @@ class GitUpdater:
             old = self._local_head(src)
             code, branch_out, err = _git(['rev-parse', '--abbrev-ref', 'HEAD'], dest, 10)
             if code != 0: raise RuntimeError((err or '无法读取本地分支')[:500])
-            if branch_out.strip() != branch: raise RuntimeError('本地分支为 ' + branch_out.strip() + '，与更新分支 ' + branch + ' 不一致')
+            if branch_out.strip() != branch: raise RuntimeError('本地分支为 ' + branch_out.strip() + '，与更新分支 ' + branch + ' 不一致；请调整更新分支配置，或为另一个分支指定独立的 source_dir（现有副本不会被修改）')
             code, status, err = _git(['status', '--porcelain', '--untracked-files=no'], dest, 15)
             if code != 0: raise RuntimeError((err or '无法读取工作区状态')[:500])
             if status.strip() and not force: raise RuntimeError('工作区存在未提交修改，已停止拉取以避免覆盖本地改动')
@@ -121,7 +128,11 @@ class GitUpdater:
                 # legacy checkout cannot fast-forward; preserve it and clone the selected
                 # branch instead of leaving the updater permanently stuck. Never discard
                 # a dirty worktree or overwrite the backup.
-                incompatible = any(token in (err2 or '').lower() for token in ('unrelated histories', 'not possible to fast-forward'))
+                # merge-base exits 1 only when there is no common ancestor. Related
+                # branches that merely diverged keep their local commits and report
+                # the fast-forward error instead of being replaced.
+                code_base, base, _ = _git(['merge-base', old, new], dest, 15)
+                incompatible = code_base == 1 and not base.strip()
                 if not incompatible: raise RuntimeError('无法快进更新：' + (err2 or '')[:700])
                 stamp = time.strftime('%Y%m%d-%H%M%S')
                 backup = dest.with_name(dest.name + '.backup-' + stamp)
